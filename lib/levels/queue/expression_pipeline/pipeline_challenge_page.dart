@@ -65,11 +65,76 @@ class _PipelineChallengePageState extends State<PipelineChallengePage> {
       return '前缀式：运算符写在两个数的前面。「${q.tokens.join(' ')}」'
           '就是 ${q.answer} ——先说要做什么运算，再说数。\n'
           '玩法：点发光的队头牌出队。数字填进构造区发蓝光的空位；'
-          '运算符占住空位、把它裂成左右两半。'
-          '前缀式的秘密：下一张牌永远填最左边的空位。';
+          '运算符占住空位、把它裂成左右两半（图上标了「左」「右」）。'
+          '前缀式的秘密：下一张牌永远填最左边的空位，'
+          '画布上的蓝色箭头会指给你看。';
     }
     return '第 ${index + 1} 题：把前缀式「${q.tokens.join(' ')}」还原成中缀。'
         '规则不变：数字填最左空位，运算符裂槽，凑齐两块就拼装。';
+  }
+
+  /// L1 读法条：把前缀式逐张翻译成"先说运算、再说数"的读法，
+  /// 每读一张高亮当前 token，让玩家把符号位置和读音对上。
+  Widget _readingStrip() {
+    final tokens = kPipelineQuestions[_questionIndex].tokens;
+    final done = _state.tokenIndex;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEFF7F3),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          const Text('读法：',
+              style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF0F766E))),
+          Expanded(
+            child: Wrap(
+              spacing: 6,
+              children: [
+                for (var i = 0; i < tokens.length; i++)
+                  _readChip(tokens[i], i < done, i == done),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _readChip(String tok, bool read, bool current) {
+    final isOp = tok == '+' || tok == '*';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: current
+            ? const Color(0xFF4A90D9)
+            : read
+                ? const Color(0xFFE8E4DA)
+                : Colors.white,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: current
+              ? const Color(0xFF4A90D9)
+              : const Color(0xFFB5D4F4),
+        ),
+      ),
+      child: Text(
+        isOp ? (tok == '+' ? '＋ 加' : '× 乘') : tok,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: current
+              ? Colors.white
+              : read
+                  ? const Color(0xFF9A948A)
+                  : const Color(0xFF0C447C),
+        ),
+      ),
+    );
   }
 
   // ── 交互 ─────────────────────────────────────────────
@@ -235,6 +300,10 @@ class _PipelineChallengePageState extends State<PipelineChallengePage> {
             ],
           ),
           const SizedBox(height: 8),
+          // L4 教学：实时预览"当前括号选择"拼出的式子和它的值，
+          // 让玩家在确认前就看到括号对结果的影响。
+          _mergePreview(node.op!, l.text, r.text),
+          const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
             child: ElevatedButton(
@@ -292,11 +361,36 @@ class _PipelineChallengePageState extends State<PipelineChallengePage> {
     );
   }
 
-  String _bottomHint() {
-    if (_state.hasPendingPanel) return '在拼装面板里做决定';
-    if (_state.finished) return '还原完成！';
-    return '还剩 ${_state.question.tokens.length - _state.tokenIndex} 张牌';
+  /// L4 教学：把当前开关拼出的式子求值展示（口诀常驻）。
+  /// 玩家不用等到答错才知道括号错了——选的时候就能看到值变没变。
+  Widget _mergePreview(String op, String left, String right) {
+    final text = '${_leftParen ? '(' : ''}$left${_leftParen ? ')' : ''}'
+        '$op'
+        '${_rightParen ? '(' : ''}$right${_rightParen ? ')' : ''}';
+    final value = evalInfix(text);
+    return Column(
+      children: [
+        Text('口诀：顶层是「＋」的半成品要参加「×」才穿括号；纯数字永远不穿。',
+            style: const TextStyle(fontSize: 11, color: Color(0xFF8C8172))),
+        const SizedBox(height: 4),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF1EFE8),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(
+            '现在拼出：$text = $value',
+            style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF3B3A36)),
+          ),
+        ),
+      ],
+    );
   }
+
 
   @override
   Widget build(BuildContext context) {
@@ -320,6 +414,9 @@ class _PipelineChallengePageState extends State<PipelineChallengePage> {
                   fontWeight: FontWeight.w700,
                   color: Color(0xFF444441)),
             ),
+            const SizedBox(height: 6),
+            // L1 读法条：逐张翻译前缀式，随出队推进高亮。
+            _readingStrip(),
             const SizedBox(height: 6),
             // 画布：固定 800×260，FittedBox 等比缩进剩余空间；
             // GestureDetector 放在 SizedBox 内层，点击坐标才是画布坐标。

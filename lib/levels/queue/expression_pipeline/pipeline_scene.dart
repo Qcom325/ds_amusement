@@ -41,6 +41,32 @@ class PipelineScene extends StatelessWidget {
     return null;
   }
 
+  /// L2 教学用：当前"最左空位"的画布矩形。
+  /// 复用与绘制完全相同的布局算法，保证引导线终点和蓝光空位严丝合缝。
+  static Rect? activeSlotRect(PipelineState state) {
+    final active = state.findActiveSlot();
+    if (active == null) return null;
+    final x0 = (canvasW - nodeWidth(state.root)) / 2;
+    Rect? found;
+
+    void walk(PrefixNode node, double x, double y) {
+      if (found != null) return;
+      if (identical(node, active)) {
+        found = Rect.fromLTWH(x, y, nodeWidth(node), leafH);
+        return;
+      }
+      if (node.isOperator && node.piece == null) {
+        var cx = x + boxPad + opW + gapX;
+        walk(node.left!, cx, y + 6);
+        cx += nodeWidth(node.left!) + gapX;
+        walk(node.right!, cx, y + 6);
+      }
+    }
+
+    walk(state.root, x0, treeY);
+    return found;
+  }
+
   /// 节点宽度：拼装完成的节点按文本算（它虽然还留着 op，但已经是半成品）；
   /// 运算符容器 = 内边距 + 运算符块 + 左右孩子；空位固定宽。
   static double nodeWidth(PrefixNode node) {
@@ -90,7 +116,41 @@ class _PipelinePainter extends CustomPainter {
     _drawLabels(canvas);
     _drawTokens(canvas);
     _drawTree(canvas);
+    _drawGuide(canvas); // L2：队头牌 → 最左空位的引导箭头（画在树上方）
     _drawHint(canvas);
+  }
+
+  /// L2 教学：从队头牌画一条虚线箭头到当前空位，让"下一张填这里"看得见。
+  /// 面板打开/已完成/牌出完时不画，避免误导。
+  void _drawGuide(Canvas canvas) {
+    if (state.hasPendingPanel || state.finished || state.allTokensDone) return;
+    final from = PipelineScene.tokenRect(state.tokenIndex);
+    final to = PipelineScene.activeSlotRect(state);
+    if (to == null) return;
+
+    final a = Offset(from.center.dx, from.bottom + 6);
+    final b = Offset(to.center.dx, to.top - 8);
+    final paint = Paint()
+      ..color = _hiCol.withOpacity(0.55)
+      ..strokeWidth = 1.6
+      ..style = PaintingStyle.stroke;
+    // 折线：先竖直下来，再水平对齐空位，最后竖直落下去。
+    final midY = (a.dy + b.dy) / 2;
+    final path = Path()
+      ..moveTo(a.dx, a.dy)
+      ..lineTo(a.dx, midY)
+      ..lineTo(b.dx, midY)
+      ..lineTo(b.dx, b.dy);
+    canvas.drawPath(path, paint);
+    // 箭头尖。
+    canvas.drawPath(
+      Path()
+        ..moveTo(b.dx, b.dy)
+        ..lineTo(b.dx - 4, b.dy - 6)
+        ..lineTo(b.dx + 4, b.dy - 6)
+        ..close(),
+      Paint()..color = _hiCol.withOpacity(0.55),
+    );
   }
 
   void _drawLabels(Canvas canvas) {
@@ -170,9 +230,23 @@ class _PipelinePainter extends CustomPainter {
           dashed: false);
       cx += PipelineScene.opW + PipelineScene.gapX;
       // 左右孩子（在容器内部，垂直方向往里缩 6px）。
+      // L3 教学：运算符刚裂槽时，在两个孩子正上方标"左/右"，
+      // 让"先填左、再填右"有可见依据；孩子一旦填上就撤掉标签。
+      final leftX = cx;
+      final leftW = PipelineScene.nodeWidth(node.left!);
       cx = _drawNode(canvas, node.left!, cx, y + 6, active) +
           PipelineScene.gapX;
+      final rightX = cx;
+      final rightW = PipelineScene.nodeWidth(node.right!);
       _drawNode(canvas, node.right!, cx, y + 6, active);
+      if (node.left!.piece == null) {
+        _drawText(canvas, '左', Offset(leftX + leftW / 2, y - 2),
+            fontSize: 11, color: _tealCol, bold: true, center: true);
+      }
+      if (node.right!.piece == null) {
+        _drawText(canvas, '右', Offset(rightX + rightW / 2, y - 2),
+            fontSize: 11, color: _tealCol, bold: true, center: true);
+      }
       return x + w;
     }
     // 叶子：空位或半成品卡。
