@@ -6,6 +6,8 @@
 build/
 *.lock
 pubspec.lock
+.flutter-plugins
+.flutter-plugins-dependencies
 
 # IDE
 .idea/

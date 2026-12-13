@@ -392,6 +392,12 @@ class _PipelineChallengePageState extends State<PipelineChallengePage> {
   }
 
 
+  String _bottomHint() {
+    if (_state.hasPendingPanel) return '在拼装面板里做决定';
+    if (_state.finished) return '还原完成！';
+    return '还剩 ${_state.question.tokens.length - _state.tokenIndex} 张牌';
+  }
+
   @override
   Widget build(BuildContext context) {
     final q = kPipelineQuestions[_questionIndex];
