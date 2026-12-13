@@ -1,0 +1,26 @@
+name: ds_amusement
+description: 数据结构游乐园 —— 面向学习者的数据结构可视化闯关小游戏
+publish_to: "none"
+
+# 代码用到 ListenableBuilder(Flutter 3.7+)与 super.key(Dart 2.17+)，
+# 故最低取 Dart 3.0（对应 Flutter 3.10）。
+version: 1.0.0+6
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # 进度持久化：移动端走原生实现，Windows/Linux 在 main.dart 切 FFI。
+  sqflite: ^2.3.0
+  sqflite_common_ffi: ^2.3.0
+  path: ^1.8.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
