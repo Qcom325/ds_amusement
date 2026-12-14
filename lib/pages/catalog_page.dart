@@ -5,6 +5,7 @@ import '../logic/theme_unlock.dart';
 import '../models/ds_theme.dart';
 import '../state/learner_progress.dart';
 import 'theme_world_page.dart';
+import '../theme.dart';
 
 /// 课程目录树 —— 按 Pixso 高保真稿（画板 1152×514，横屏）落地。
 ///
@@ -153,8 +154,9 @@ class _CatalogPageState extends State<CatalogPage> {
                             Text(
                               '数据结构游乐园',
                               style: TextStyle(
+                                fontFamily: kFontFamily,
                                 fontSize: 30,
-                                fontWeight: FontWeight.w800,
+                                fontWeight: FontWeight.w500,
                                 color: cTextDark,
                                 letterSpacing: 0.5,
                               ),
@@ -174,7 +176,7 @@ class _CatalogPageState extends State<CatalogPage> {
                             Text(
                               '学习者：游客（编号 1）',
                               style:
-                                  TextStyle(fontSize: 13, color: cTextSub),
+                                  TextStyle(fontFamily: kFontFamily, fontWeight: FontWeight.w500, fontSize: 13, color: cTextSub),
                             ),
                           ],
                         ),
@@ -201,6 +203,8 @@ class _CatalogPageState extends State<CatalogPage> {
                                 ? '链表已完成 ✓'
                                 : '标记链表已完成（调试）',
                             style: const TextStyle(
+                              fontFamily: kFontFamily,
+                              fontWeight: FontWeight.w500,
                                 fontSize: 12, color: cTextSub),
                           ),
                         ),
@@ -233,8 +237,9 @@ class _CatalogPageState extends State<CatalogPage> {
                               Text(
                                 '数据结构游乐园',
                                 style: TextStyle(
+                                  fontFamily: kFontFamily,
                                     fontSize: 16,
-                                    fontWeight: FontWeight.w700,
+                                    fontWeight: FontWeight.w500,
                                     color: cGreenText),
                               ),
                             ],
@@ -308,7 +313,8 @@ class _CatalogPageState extends State<CatalogPage> {
             Text(
               label,
               style: const TextStyle(
-                  fontSize: 14, fontWeight: FontWeight.w700, color: cAmberText),
+                fontFamily: kFontFamily,
+                  fontSize: 14, fontWeight: FontWeight.w500, color: cAmberText),
             ),
           ],
         ),
@@ -372,7 +378,8 @@ class _ProgressBadge extends StatelessWidget {
           Text(
             '已通关 $completed / $total',
             style: const TextStyle(
-                fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFFB07A12)),
+              fontFamily: kFontFamily,
+                fontSize: 14, fontWeight: FontWeight.w500, color: Color(0xFFB07A12)),
           ),
         ],
       ),
@@ -525,7 +532,7 @@ class _LevelCard extends StatelessWidget {
         child: Container(
           width: w,
           height: h,
-          padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+          padding: const EdgeInsets.fromLTRB(12, 6, 10, 6),
           decoration: BoxDecoration(
             color: _fill,
             borderRadius: BorderRadius.circular(16),
@@ -538,42 +545,47 @@ class _LevelCard extends StatelessWidget {
               ),
             ],
           ),
+          // 卡片高 112 固定：内容用 MainAxisSize.min 居中，绝不撑出边界。
+          // 描述行高收紧 + 间距压缩，根治 BOTTOM OVERFLOWED。
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              // 图标底：38×38 圆，白底 + 彩色图标 + 右下角小标
               Stack(
                 clipBehavior: Clip.none,
                 children: [
                   Container(
-                    width: 38,
-                    height: 38,
+                    width: 30,
+                    height: 30,
                     decoration: const BoxDecoration(
                       color: Colors.white,
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(_icon, size: 20, color: _iconColor),
+                    child: Icon(_icon, size: 16, color: _iconColor),
                   ),
                   if (_badge != null)
                     Positioned(right: -2, bottom: -2, child: _badge!),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 3),
               Text(
                 theme.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                    fontSize: 15, fontWeight: FontWeight.w700, color: _titleColor),
+                  fontFamily: kFontFamily,
+                    fontSize: 14, fontWeight: FontWeight.w500, color: _titleColor),
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 1),
               Text(
                 theme.coreTrait,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                    fontSize: 9.5, height: 1.35, color: _descColor),
+                  fontFamily: kFontFamily,
+                  fontWeight: FontWeight.w500,
+                    fontSize: 11, height: 1.15, color: _descColor),
               ),
             ],
           ),

@@ -1,0 +1,286 @@
+import 'package:flutter/material.dart';
+
+import '../logic/traversal_flow.dart';
+import '../../../../logic/tree_model.dart';
+import '../../../../theme.dart';
+
+/// 遍历打卡画布：左侧一棵树（节点可点），右侧「访问顺序」序列条（虚线占位），
+/// 底部常驻规则说明。玩家点节点，由页面经 [onNodeTap] 交给 flow 判定。
+class TraversalScene extends StatelessWidget {
+  const TraversalScene({
+    super.key,
+    required this.state,
+    required this.onNodeTap,
+    this.wrongValue = -1,
+    this.phase = TraversalAnimPhase.idle,
+    this.progress = 1,
+    this.animValue = -1,
+  });
+
+  final TraversalState state;
+  final ValueChanged<int> onNodeTap;
+  final int wrongValue; // 点错的节点红框闪一下
+
+  final TraversalAnimPhase phase;
+  final double progress;
+  final int animValue; // 正在飞去打卡的节点值
+
+  static const double canvasW = 820;
+  static const double canvasH = 380;
+
+  static const double treeX = 24;
+  static const double treeY = 66;
+  static const double colW = 50;
+  static const double rowH = 78;
+  static const double nodeR = 21;
+
+  static const double seqX = 470;
+  static const double seqY = 80;
+  static const double seqW = 42;
+  static const double seqH = 44;
+
+  static Offset nodeCenter(TreePos pos) => Offset(
+        treeX + (pos.col + 0.5) * colW + 10,
+        treeY + pos.row * rowH + nodeR,
+      );
+
+  static Offset centerOf(int value, TNode root) {
+    final pos = layoutTree(root).firstWhere((p) => p.value == value);
+    return nodeCenter(pos);
+  }
+
+  static int nodeAt(Offset pos, TNode root) {
+    for (final p in layoutTree(root)) {
+      if ((nodeCenter(p) - pos).distance <= nodeR + 4) return p.value;
+    }
+    return -1;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: canvasW,
+      height: canvasH,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (d) {
+          final v = nodeAt(d.localPosition, state.question.root);
+          if (v >= 0) onNodeTap(v);
+        },
+        child: CustomPaint(
+          painter: _TraversalPainter(
+            state: state,
+            wrongValue: wrongValue,
+            phase: phase,
+            progress: progress,
+            animValue: animValue,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+enum TraversalAnimPhase { idle, flying }
+
+class _TraversalPainter extends CustomPainter {
+  const _TraversalPainter({
+    required this.state,
+    required this.wrongValue,
+    required this.phase,
+    required this.progress,
+    required this.animValue,
+  });
+
+  final TraversalState state;
+  final int wrongValue;
+  final TraversalAnimPhase phase;
+  final double progress;
+  final int animValue;
+
+  static const Color _lineCol = Color(0xFFB4AB99);
+  static const Color _textCol = Color(0xFF3B3A36);
+  static const Color _labelCol = Color(0xFF8C8172);
+  static const Color _hiCol = Color(0xFF4A90D9);
+  static const Color _doneCol = Color(0xFF7FA35A);
+  static const Color _redCol = Color(0xFFC0392B);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    _drawTitle(canvas);
+    _drawEdges(canvas);
+    _drawNodes(canvas);
+    _drawSequence(canvas);
+    if (phase == TraversalAnimPhase.flying && animValue >= 0) {
+      _drawFlyingCard(canvas);
+    }
+  }
+
+  void _drawTitle(Canvas canvas) {
+    _drawText(canvas, '按「${state.question.order.shortLabel}」规则，依次点节点打卡',
+        const Offset(TraversalScene.treeX, 12),
+        fontSize: 13, color: _hiCol, bold: true);
+    _drawText(canvas, '访问顺序（虚线是还没填的格）',
+        const Offset(TraversalScene.seqX, TraversalScene.seqY - 26),
+        fontSize: 12, color: _labelCol);
+  }
+
+  void _drawEdges(Canvas canvas) {
+    final byValue = {for (final p in layoutTree(state.question.root)) p.value: p};
+    void edge(int parent, int child) {
+      final a = TraversalScene.nodeCenter(byValue[parent]!);
+      final b = TraversalScene.nodeCenter(byValue[child]!);
+      canvas.drawLine(a, b,
+          Paint()
+            ..color = _lineCol
+            ..strokeWidth = 2);
+    }
+
+    void walk(TNode n) {
+      if (n.left != null) {
+        edge(n.value, n.left!.value);
+        walk(n.left!);
+      }
+      if (n.right != null) {
+        edge(n.value, n.right!.value);
+        walk(n.right!);
+      }
+    }
+
+    walk(state.question.root);
+  }
+
+  void _drawNodes(Canvas canvas) {
+    for (final p in layoutTree(state.question.root)) {
+      final c = TraversalScene.nodeCenter(p);
+      final visitIdx = state.visited.indexOf(p.value);
+      final isDone = visitIdx >= 0;
+      final isWrong = p.value == wrongValue;
+      final isWant = state.want == p.value;
+
+      Color fill = Colors.white;
+      Color border = _lineCol;
+      double width = 1.6;
+      if (isDone) {
+        fill = const Color(0xFFE6F3EF);
+        border = _doneCol;
+        width = 2.4;
+      }
+      if (isWant) {
+        border = _hiCol;
+        width = 2;
+      }
+      if (isWrong) {
+        fill = const Color(0xFFFFE9E4);
+        border = _redCol;
+        width = 3.5;
+      }
+
+      canvas.drawCircle(c, TraversalScene.nodeR, Paint()..color = fill);
+      canvas.drawCircle(
+        c,
+        TraversalScene.nodeR,
+        Paint()
+          ..color = border
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = width,
+      );
+      _drawText(canvas, '${p.value}', c,
+          fontSize: 16,
+          color: isWrong ? _redCol : (isDone ? _doneCol : _textCol),
+          bold: true,
+          center: true);
+      if (isDone) {
+        final badge = c + Offset(TraversalScene.nodeR - 2, -TraversalScene.nodeR + 2);
+        canvas.drawCircle(badge, 9, Paint()..color = _doneCol);
+        _drawText(canvas, '${visitIdx + 1}', badge,
+            fontSize: 11, color: Colors.white, bold: true, center: true);
+      }
+    }
+  }
+
+  void _drawSequence(Canvas canvas) {
+    for (var i = 0; i < state.answer.length; i++) {
+      final r = Rect.fromLTWH(
+        TraversalScene.seqX + (i % 6) * (TraversalScene.seqW + 6),
+        TraversalScene.seqY + (i ~/ 6) * (TraversalScene.seqH + 8),
+        TraversalScene.seqW,
+        TraversalScene.seqH,
+      );
+      final filled = i < state.visited.length;
+      final rr = RRect.fromRectAndRadius(r, const Radius.circular(8));
+      canvas.drawRRect(
+        rr,
+        Paint()
+          ..color = filled ? Colors.white : const Color(0xFFF7F5F0)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawRRect(
+        rr,
+        Paint()
+          ..color = filled ? _doneCol : const Color(0xFFD6CBB6)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = filled ? 2 : 1.2,
+      );
+      _drawText(canvas, filled ? '${state.visited[i]}' : '', r.center,
+          fontSize: 15,
+          color: filled ? _doneCol : _labelCol,
+          bold: true,
+          center: true);
+    }
+    if (state.solved) {
+      _drawText(canvas, '✓ 打卡完成！',
+          Offset(TraversalScene.seqX, TraversalScene.seqY + 120),
+          fontSize: 14, color: _doneCol, bold: true);
+    }
+  }
+
+  /// 点对的节点飞向序列格：从树节点飞到它该占的那一格。
+  void _drawFlyingCard(Canvas canvas) {
+    final from = TraversalScene.centerOf(animValue, state.question.root);
+    final slot = state.visited.length - 1; // 刚落位这一格
+    final to = Offset(
+      TraversalScene.seqX + (slot % 6) * (TraversalScene.seqW + 6) + TraversalScene.seqW / 2,
+      TraversalScene.seqY + (slot ~/ 6) * (TraversalScene.seqH + 8) + TraversalScene.seqH / 2,
+    );
+    final k = Curves.easeInOutCubic.transform(progress.clamp(0.0, 1.0));
+    final p = Offset(from.dx + (to.dx - from.dx) * k, from.dy + (to.dy - from.dy) * k);
+    final r = Rect.fromCenter(center: p, width: 34, height: 34);
+    final rr = RRect.fromRectAndRadius(r, const Radius.circular(8));
+    canvas.drawRRect(rr, Paint()..color = Colors.white);
+    canvas.drawRRect(
+      rr,
+      Paint()
+        ..color = _doneCol
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5,
+    );
+    _drawText(canvas, '$animValue', r.center,
+        fontSize: 15, color: _doneCol, bold: true, center: true);
+  }
+
+  void _drawText(Canvas canvas, String text, Offset pos,
+      {double fontSize = 13,
+      Color color = _textCol,
+      bool bold = false,
+      bool center = false}) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w500,
+          color: color,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final origin =
+        center ? Offset(pos.dx - tp.width / 2, pos.dy - tp.height / 2) : pos;
+    tp.paint(canvas, origin);
+  }
+
+  @override
+  bool shouldRepaint(covariant _TraversalPainter old) => true;
+}

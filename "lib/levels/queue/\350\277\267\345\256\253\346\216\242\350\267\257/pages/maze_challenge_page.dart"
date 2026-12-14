@@ -1,0 +1,439 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../../../../models/level.dart';
+import '../logic/maze_flow.dart';
+import '../widgets/maze_scene.dart';
+import '../../../../theme.dart';
+
+/// 队列主题关 2「迷宫探路」：BFS 的交互版。
+/// 顶部先讲清「队列 = 勇者依次走过的格子顺序」；勇者站在迷宫里报出能看到的
+/// 格子（画在右侧漫画语言框里），玩家点它们入队尾。附近没格子能入队时，
+/// 队头自动出队、勇者走过去（这段动画放慢），再报新的可见格。
+/// 点错红底讲因果、必须撤销；走到出口延迟弹窗，点题「最短安全路线」。
+class MazeChallengePage extends StatefulWidget {
+  const MazeChallengePage({
+    super.key,
+    required this.level,
+    required this.onFinish,
+  });
+
+  final Level level;
+  final VoidCallback onFinish;
+
+  @override
+  State<MazeChallengePage> createState() => _MazeChallengePageState();
+}
+
+class _MazeChallengePageState extends State<MazeChallengePage>
+    with SingleTickerProviderStateMixin {
+  int _questionIndex = 0;
+  late MazeState _state;
+
+  /// 「勇者」说的话，画在画布右侧的漫画语言框里。
+  String _speech = '';
+
+  /// 系统纠正（点错时的因果），画在页面顶部红底框里，不属于「勇者」的话。
+  String _error = '';
+
+  late final AnimationController _anim;
+  MazeAnimPhase _phase = MazeAnimPhase.idle;
+  int _animGeneration = 0;
+  Timer? _completeTimer;
+  Timer? _advanceTimer;
+  int _animFrom = -1;
+  int _animTo = -1;
+  int _animEnqueued = -1;
+  int _animDequeued = -1;
+  VoidCallback? _pendingAfterAnim;
+
+  bool get _isAnimating => _anim.isAnimating;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )
+      ..addListener(() {
+        if (mounted) setState(() {});
+      })
+      ..addStatusListener((status) {
+        if (status != AnimationStatus.completed || !mounted) return;
+        final cb = _pendingAfterAnim;
+        _pendingAfterAnim = null;
+        setState(() => _phase = MazeAnimPhase.idle);
+        cb?.call();
+      });
+    _loadQuestion(0);
+  }
+
+  @override
+  void dispose() {
+    _completeTimer?.cancel();
+    _advanceTimer?.cancel();
+    _anim.dispose();
+    super.dispose();
+  }
+
+  /// 当前局面下「勇者」该说的话——撤销、重置后统一用它重算，避免动作和台词错位。
+  String _defaultSpeech() {
+    if (_state.won) {
+      return '我走到出口啦！队伍让我按离起点的远近一格格走，第一次摸到出口就是最短路线。';
+    }
+    if (_state.phase == MazePhase.enqueue) {
+      return '我现在能看到 ${_state.visibleText} 格。点这些蓝框格子，让它们排进队伍。';
+    }
+    return '附近没格子能入队了，稍等——队头 ${_state.head + 1} 号格出队，我走过去。';
+  }
+
+  void _loadQuestion(int index) {
+    _animGeneration++;
+    _completeTimer?.cancel();
+    _advanceTimer?.cancel();
+    if (_anim.isAnimating) _anim.stop();
+    _anim.reset();
+    _questionIndex = index;
+    _state = MazeState(kMazeQuestions[index]);
+    _phase = MazeAnimPhase.idle;
+    _pendingAfterAnim = null;
+    _animFrom = _animTo = _animEnqueued = _animDequeued = -1;
+    _speech = _defaultSpeech();
+    _error = '';
+  }
+
+  void _resetQuestion() => setState(() => _loadQuestion(_questionIndex));
+
+  /// 统一台词入口：普通台词进「勇者」的语言框；点错的因果进红底框。
+  /// 台词更新时清掉旧错误；错误更新时保留「勇者」上一句，让画面不闪。
+  void _say(String text, {bool error = false}) {
+    if (!mounted) return;
+    setState(() {
+      if (error) {
+        _error = text;
+      } else {
+        _speech = text;
+        _error = '';
+      }
+    });
+  }
+
+  /// 依次播放动画，三段按因果顺序：
+  /// 出队（队头卡飞出 + 「勇者去X格」气泡 + 卡片消失）→ 走路（勇者走过去）→ 入队。
+  /// 走路段刻意放慢让人看清；出队段留出气泡停留时间；入队飞行保持轻快。
+  static const Duration _dequeueDuration = Duration(milliseconds: 2400);
+  static const Duration _walkDuration = Duration(milliseconds: 1600);
+  static const Duration _enqueueDuration = Duration(milliseconds: 900);
+
+  void _showMoves(MazeResult result, {VoidCallback? after}) {
+    final gen = _animGeneration;
+    final hasDequeue = result.dequeuedCell >= 0;
+    final hasWalk = result.fromCell >= 0 && result.toCell >= 0;
+    final hasEnqueue = result.enqueuedCells.isNotEmpty;
+
+    if (!hasDequeue && !hasWalk && !hasEnqueue) {
+      after?.call();
+      return;
+    }
+
+    void runEnqueueThen(VoidCallback? done) {
+      if (!hasEnqueue) {
+        done?.call();
+        return;
+      }
+      _pendingAfterAnim = () {
+        if (!mounted || gen != _animGeneration) return;
+        if (done != null) done();
+      };
+      setState(() {
+        _phase = MazeAnimPhase.enqueuing;
+        _animFrom = _animTo = _animDequeued = -1;
+        _animEnqueued = result.enqueuedCells.first;
+      });
+      _anim
+        ..duration = _enqueueDuration
+        ..reset()
+        ..forward();
+    }
+
+    void runWalkThen(VoidCallback? done) {
+      if (!hasWalk) {
+        // 没有走路段（例如纯入队）时，必须继续播入队动画，不能直接 done。
+        runEnqueueThen(done);
+        return;
+      }
+      _pendingAfterAnim = () {
+        if (!mounted || gen != _animGeneration) return;
+        runEnqueueThen(done);
+      };
+      setState(() {
+        _phase = MazeAnimPhase.walking;
+        _animFrom = result.fromCell;
+        _animTo = result.toCell;
+        _animDequeued = _animEnqueued = -1;
+      });
+      _anim
+        ..duration = _walkDuration
+        ..reset()
+        ..forward();
+    }
+
+    if (hasDequeue) {
+      _pendingAfterAnim = () {
+        if (!mounted || gen != _animGeneration) return;
+        runWalkThen(after);
+      };
+      setState(() {
+        _phase = MazeAnimPhase.dequeuing;
+        _animDequeued = result.dequeuedCell;
+        _animFrom = result.fromCell;
+        _animTo = result.toCell;
+        _animEnqueued = -1;
+      });
+      _anim
+        ..duration = _dequeueDuration
+        ..reset()
+        ..forward();
+    } else {
+      runWalkThen(after);
+    }
+  }
+
+  /// 玩家点迷宫格子：把勇者能看到的格子点进队尾。
+  void _onCellTap(int index) {
+    if (_isAnimating) return;
+    if (_advanceTimer != null) {
+      _say('附近没格子能入队了——我现在只能让队头出队走过去，先看清楚这句话，稍等一下。');
+      return;
+    }
+    final result = _state.pickCell(index);
+    // 点错和点错后继续点，都进红底框讲因果。
+    if (result.isError || result.outcome == MazeOutcome.blocked) {
+      _say(result.narration, error: true);
+      return;
+    }
+    if (result.outcome == MazeOutcome.waiting ||
+        result.outcome == MazeOutcome.solved) {
+      _say(result.narration);
+      return;
+    }
+    _say(result.narration);
+    _showMoves(result, after: _afterMove);
+  }
+
+  /// 一步动画结束后的统一检查：该自动前进就安排，通关就弹窗。
+  void _afterMove() {
+    if (!mounted || _state.won) {
+      if (mounted && _state.won) _checkEnd();
+      return;
+    }
+    if (_state.phase == MazePhase.advance) {
+      _scheduleAdvance();
+    }
+  }
+
+  /// 没格子可入队后，出队走过去之前的停顿。留足时间给玩家看清「只能出队」这句话。
+  static const Duration _advanceDelay = Duration(milliseconds: 2000);
+
+  /// 附近没格子可入队后，勇者停一下，再自动让队头出队走过去。
+  void _scheduleAdvance() {
+    _advanceTimer?.cancel();
+    final gen = _animGeneration;
+    _advanceTimer = Timer(_advanceDelay, () {
+      _advanceTimer = null;
+      if (!mounted || gen != _animGeneration) return;
+      final result = _state.advance();
+      _say(result.narration, error: result.outcome == MazeOutcome.blocked);
+      if (result.outcome == MazeOutcome.solved) {
+        _showMoves(result, after: _afterMove);
+        return;
+      }
+      if (result.outcome == MazeOutcome.blocked ||
+          result.outcome == MazeOutcome.waiting) {
+        return;
+      }
+      _showMoves(result, after: _afterMove);
+    });
+  }
+
+  void _onUndo() {
+    if (_isAnimating) return;
+    _advanceTimer?.cancel();
+    _advanceTimer = null;
+    if (!_state.undo()) return;
+    _completeTimer?.cancel();
+    // 撤销后按新局面重算台词，并清掉红底错误。
+    setState(() {
+      _error = '';
+      _speech = _defaultSpeech();
+    });
+    if (_state.phase == MazePhase.advance) _scheduleAdvance();
+  }
+
+  /// 过关先停一下让玩家看清结果，再弹窗。
+  void _checkEnd() {
+    if (!_state.won) return;
+    _completeTimer?.cancel();
+    final gen = _animGeneration;
+    _completeTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted && gen == _animGeneration) _showPassDialog();
+    });
+  }
+
+  void _showPassDialog() {
+    final q = kMazeQuestions[_questionIndex];
+    final isLast = _questionIndex == kMazeQuestions.length - 1;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('过关！'),
+        content: Text(
+          '勇者走出迷宫了！${q.tip}\n\n关键：队列让离起点近的格子先被探索，'
+          '所以第一次摸到出口就是最短安全路线。',
+          style: const TextStyle(
+            fontFamily: kFontFamily,
+            fontSize: 14,
+            height: 1.6,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              if (isLast) {
+                widget.onFinish();
+              } else {
+                setState(() => _loadQuestion(_questionIndex + 1));
+              }
+            },
+            child: Text(isLast ? '返回地图' : '下一题 →'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 顶部概念条：先把「队列 = 勇者依次走过的格子顺序」讲清楚。
+  Widget _conceptBar() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEAF2FB),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFB9D4EE)),
+      ),
+      child: Text(
+        '队列是什么：右边这一队，就是勇者接下来要依次走过的格子。'
+        '队头先出队，勇者就先走到那一格——队列排的顺序，就是勇者走迷宫的顺序。',
+        style: const TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: 12.5,
+          height: 1.5,
+          fontWeight: FontWeight.w500,
+          color: Color(0xFF2C5D8A),
+        ),
+      ),
+    );
+  }
+
+  /// 点错的因果：红底醒目，和「勇者」的话（气泡）职责分开。
+  Widget _errorBox() {
+    if (_error.isEmpty) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFE9E4),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFD9603B), width: 1.5),
+      ),
+      child: Text(
+        '✗ 再想想：$_error',
+        style: const TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: 14,
+          height: 1.5,
+          fontWeight: FontWeight.w500,
+          color: Color(0xFFB53514),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = kMazeQuestions[_questionIndex];
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.level.name)),
+      body: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _conceptBar(),
+            const SizedBox(height: 6),
+            _errorBox(),
+            if (_error.isNotEmpty) const SizedBox(height: 6),
+            Text(
+              '第 ${_questionIndex + 1}/${kMazeQuestions.length} 题 · ${q.title}',
+              style: const TextStyle(
+                fontFamily: kFontFamily,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                color: Color(0xFF444441),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFD6CBB6)),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: FittedBox(
+                  fit: BoxFit.contain,
+                  child: MazeScene(
+                    state: _state,
+                    onCellTap: _onCellTap,
+                    phase: _phase,
+                    progress: _anim.value,
+                    animFromCell: _animFrom,
+                    animToCell: _animTo,
+                    animEnqueuedCell: _animEnqueued,
+                    animDequeuedCell: _animDequeued,
+                    speechText: _speech,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _isAnimating || !_state.canUndo ? null : _onUndo,
+                    child: const Text('撤销一步'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _isAnimating || _advanceTimer != null
+                        ? null
+                        : _resetQuestion,
+                    child: const Text('重置本题'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

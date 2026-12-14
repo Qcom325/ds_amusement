@@ -18,6 +18,8 @@ class DatabaseHelper {
   // v5：队列主题关 1 落地（id=6 的 content 改为 convert_pipeline）。
   // v6：转换关双落地——队列主题关 1 改玩法为前缀→中缀（id=6 content 改为
   //     prefix_restore）；栈主题关 1 落地（id=9 content 改为 postfix_restore）。
+  // 注：队列主题关 2 后来改为「迷宫探路」，id=6 content 在代码 kLevels 里
+  //     已是 maze_bfs；关卡内容一律以代码为准，此处仅留历史版本轨迹。
   // 老库必须重建 levels 表，否则关卡表里还是旧占位数据。
   static const int _dbVersion = 6;
 
@@ -105,7 +107,8 @@ class DatabaseHelper {
   /// content 从占位改为 merge_sorted；v4 链表主题关 2 的 content
   /// 从占位改为 cycle_detect；v5 队列主题关 1 的 content 改为
   /// convert_pipeline；v6 转换关双落地（id=6 改 prefix_restore、
-  /// id=9 落地 postfix_restore）。升级都直接重建 levels 表
+  /// id=9 落地 postfix_restore）。此后 id=6 在代码中改为 maze_bfs
+  /// （迷宫探路），以 kLevels 为准。升级都直接重建 levels 表
   /// （关卡数据全部来自代码里的 kLevels，重建即与代码一致）。
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
     if (oldVersion < 3) {

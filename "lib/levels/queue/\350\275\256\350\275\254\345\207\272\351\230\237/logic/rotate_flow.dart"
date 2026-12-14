@@ -1,0 +1,198 @@
+/// 队列主题关 1「轮转出队」——只用两个动作，凑出目标出队序列（纯逻辑）。
+///
+/// 开局队列里已经排好 1..N，玩家每一步只能选：
+///  - 出队：拿走队头，放进输出区（这一格必须正好是目标要的数）；
+///  - 出队再入队：队头先出队拿在手上，再从队尾重新入队，
+///    其余的人整体往前挪一位（等价于把第一张排到最后）。
+///
+/// 教学点：队列只能「队头出、队尾入」。想要排在后面的数，就得把前面的
+/// 依次出队再入队，这正是「先进先出」最直接的一课；
+/// 和栈主题的「出栈顺序」刚好构成对照。
+///
+/// 任意排列都能靠「出队再入队若干次 + 出队」实现，所以三题保证有解，
+/// 不会出现上一版那种"根本排不出来"的题。
+class RotateQuestion {
+  const RotateQuestion({
+    required this.count,
+    required this.target,
+    required this.title,
+    required this.tip,
+  });
+
+  /// 开局队列 1..count。
+  final int count;
+
+  /// 目标出队序列（1..count 的一个排列）。
+  final List<int> target;
+
+  final String title;
+  final String tip;
+}
+
+/// 三题递进：
+///  ① 2 3 4 1：做一次「出队再入队」再连出，认识这两个动作；
+///  ② 3 1 4 2：多次交错「出队再入队」与出队；
+///  ③ 4 2 5 3 1：5 个数，需要更多次「出队再入队」。
+const List<RotateQuestion> kRotateQuestions = [
+  RotateQuestion(
+    count: 4,
+    target: [2, 3, 4, 1],
+    title: '先出队再入队一次，然后连着出队',
+    tip: '想先拿 2，只能把队头的 1 出队、再从队尾重新入队；之后 2、3、4 就都在队头了。',
+  ),
+  RotateQuestion(
+    count: 4,
+    target: [3, 1, 4, 2],
+    title: '要多做几次「出队再入队」',
+    tip: '每拿一个数前，先数一数它排在队头后面第几位，就做几次「出队再入队」；'
+        '做够了再出队，别急着拿。',
+  ),
+  RotateQuestion(
+    count: 5,
+    target: [4, 2, 5, 3, 1],
+    title: '五个数也能排出来',
+    tip: '规律不变：只能从队头拿，想拿谁就把它前面的人依次「出队再入队」。',
+  ),
+];
+
+enum RotateOutcome {
+  dequeued, // 出队成功且这一格对了
+  solved, // 全部出队，达成目标
+  requeued, // 队头出队后，又从队尾重新入队
+  poppedBad, // 出来的数不是这一格要的（当场拦截并讲因果）
+  invalidRequeue, // 队列不足两个，出队再入队也没有变化
+  blocked, // 出错后未撤销，禁止继续
+  empty, // 队列空了还出队
+}
+
+class RotateResult {
+  const RotateResult(this.outcome, this.narration);
+
+  final RotateOutcome outcome;
+  final String narration;
+}
+
+/// 一步的快照，供「撤销一步」精确退回。
+class _Snapshot {
+  const _Snapshot(this.queue, this.output, this.locked);
+
+  final List<int> queue;
+  final List<int> output;
+  final bool locked;
+}
+
+class RotateState {
+  RotateState(this.question)
+      : queue = List<int>.generate(question.count, (i) => i + 1),
+        output = <int>[],
+        _history = <_Snapshot>[],
+        locked = false;
+
+  final RotateQuestion question;
+
+  /// 队头 = index 0，队尾 = 最后。
+  final List<int> queue;
+  final List<int> output;
+  final List<_Snapshot> _history;
+
+  /// 出过错且还没撤销：必须先撤销，避免目标序列被越界访问。
+  bool locked;
+
+  bool get canUndo => _history.isNotEmpty;
+  bool get solved => output.length >= question.target.length;
+  int get head => queue.isEmpty ? -1 : queue.first;
+
+  /// 当前这一格目标要的数；已全部出完返回 -1。
+  int get want => solved ? -1 : question.target[output.length];
+
+  void _save() =>
+      _history.add(_Snapshot(List<int>.of(queue), List<int>.of(output), locked));
+
+  /// 出队：拿走队头，检查这一格对不对。
+  RotateResult dequeue() {
+    if (locked) {
+      return const RotateResult(RotateOutcome.blocked,
+          '上一步出错了，先点「撤销一步」退回去，再重新想。');
+    }
+    if (solved) {
+      return const RotateResult(RotateOutcome.solved, '序列已经凑齐啦！');
+    }
+    if (queue.isEmpty) {
+      return const RotateResult(RotateOutcome.empty, '队列已经空了，没得出队了。');
+    }
+    _save();
+    final v = queue.removeAt(0);
+    final w = question.target[output.length];
+    output.add(v);
+    if (v != w) {
+      locked = true;
+      final idx = queue.indexOf(w);
+      final alreadyOut = output.sublist(0, output.length - 1).contains(w);
+      final String why;
+      if (alreadyOut) {
+        why = '「$w」刚才已经出过队了，回不来了';
+      } else if (idx >= 0) {
+        why = '「$w」还排在队头往后第 ${idx + 1} 位，'
+            '得先做几次「出队再入队」把前面的数挪走';
+      } else {
+        why = '「$w」已经不在队列里了';
+      }
+      return RotateResult(RotateOutcome.poppedBad,
+          '出来的是 $v，可这一格要 $w。$why —— 先撤销，再想想该做几次「出队再入队」。');
+    }
+    if (solved) {
+      return const RotateResult(
+          RotateOutcome.solved, '全部出队，顺序和目标一模一样！');
+    }
+    return RotateResult(RotateOutcome.dequeued,
+        '队头 $v 出队，正好是这一格要的。下一格要 ${question.target[output.length]}。');
+  }
+
+  /// 出队再入队：队头先出队，再从队尾重新入队，其余整体前移一位。
+  RotateResult requeue() {
+    if (locked) {
+      return const RotateResult(RotateOutcome.blocked,
+          '上一步出错了，先点「撤销一步」退回去。');
+    }
+    if (queue.length < 2) {
+      return const RotateResult(RotateOutcome.invalidRequeue,
+          '队列里只剩一个（或空了），出队再入队也不会变——直接出队吧。');
+    }
+    _save();
+    final v = queue.removeAt(0);
+    queue.add(v);
+    return RotateResult(RotateOutcome.requeued,
+        '队头 $v 出队，又从队尾重新入队；现在队头是 ${queue.first}，这一格要 $want。');
+  }
+
+  /// 撤销一步（出队、出队再入队都算一步）。
+  bool undo() {
+    if (_history.isEmpty) return false;
+    final s = _history.removeLast();
+    queue
+      ..clear()
+      ..addAll(s.queue);
+    output
+      ..clear()
+      ..addAll(s.output);
+    locked = s.locked;
+    return true;
+  }
+}
+
+/// 自检/测试用：贪心生成「出队再入队若干次 + 出队」的操作序列。
+/// 因为「出队再入队」可以任意次，任何排列都可达，所以总能给出一条通关路径。
+List<String> solveSteps(RotateQuestion q) {
+  final queue = List<int>.generate(q.count, (i) => i + 1);
+  final steps = <String>[];
+  for (final want in q.target) {
+    while (queue.isNotEmpty && queue.first != want) {
+      queue.add(queue.removeAt(0));
+      steps.add('requeue');
+    }
+    if (queue.isEmpty) break;
+    queue.removeAt(0);
+    steps.add('dequeue');
+  }
+  return steps;
+}

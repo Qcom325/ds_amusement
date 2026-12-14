@@ -1,0 +1,239 @@
+/// 树主题关 1「遍历打卡」——给定一棵树和一种遍历规则，玩家依次点击节点，
+/// 让「访问顺序」凑出该规则的正确序列。纯逻辑，无界面代码。
+///
+/// 玩家操作：点一个还没访问过的节点。
+///  - 点对了：该节点打卡，追加到访问序列，高亮；
+///  - 点错了：当场讲因果（为什么这个节点现在不该访问），锁定、需撤销；
+///  - 全部按序访问完 → 通关。
+///
+/// 教学点：四种遍历的差别只在「根什么时候访问」——
+///  前序根最先、中序根在中间、后序根最后、层序按层铺开。
+/// 三题递进：前序（根最先，最直观）→ 中序（左走到底）→ 层序（一层层）。
+
+import '../../../../logic/tree_model.dart';
+
+/// 一道题。
+class TraversalQuestion {
+  const TraversalQuestion({
+    required this.root,
+    required this.order,
+    required this.title,
+    required this.tip,
+  });
+
+  final TNode root;
+  final TraversalOrder order;
+  final String title;
+  final String tip;
+
+  /// 正确答案序列（由遍历算法算出，出题不再手写）。
+  List<int> get answer => traverse(root, order);
+}
+
+/// 三棵树（都用 1..7 的值，方便和教学关对比）。
+const TNode _treeA = TNode(4,
+    left: TNode(2, left: TNode(1), right: TNode(3)),
+    right: TNode(6, left: TNode(5), right: TNode(7)));
+
+const TNode _treeB = TNode(5,
+    left: TNode(2, left: TNode(1), right: TNode(4, left: TNode(3))),
+    right: TNode(7, left: TNode(6), right: TNode(8)));
+
+const TNode _treeC = TNode(1,
+    left: TNode(2, left: TNode(4), right: TNode(5)),
+    right: TNode(3, left: TNode(6), right: TNode(7)));
+
+const List<TraversalQuestion> kTraversalQuestions = [
+  TraversalQuestion(
+    root: _treeA,
+    order: TraversalOrder.pre,
+    title: '前序：根最先',
+    tip: '前序是「根 → 左子树 → 右子树」。每次都先看这一小块子树谁是最上面的根。',
+  ),
+  TraversalQuestion(
+    root: _treeB,
+    order: TraversalOrder.inward,
+    title: '中序：先走到底',
+    tip: '中序是「左子树 → 根 → 右子树」。一路往左走到没有左孩子，才是第一个访问的。',
+  ),
+  TraversalQuestion(
+    root: _treeC,
+    order: TraversalOrder.level,
+    title: '层序：一层层铺开',
+    tip: '层序从上到下、每层从左到右。访问完第 1 层才轮到第 2 层——像排队一样。',
+  ),
+];
+
+/// 一次点击的结果种类。
+enum TraversalOutcome {
+  pickedGood, // 点对了，打卡成功
+  pickedWrong, // 点错了（讲因果，锁定）
+  alreadyPicked, // 点了已经访问过的节点（只提示，不锁定）
+  solved, // 全部访问完，通关
+  blocked, // 锁定期间再点被拦
+  undone, // 撤销了一步
+}
+
+class TraversalResult {
+  const TraversalResult(this.outcome, this.narration, {this.pickedValue = -1});
+
+  final TraversalOutcome outcome;
+  final String narration;
+  final int pickedValue;
+}
+
+class _Snapshot {
+  _Snapshot(this.visited);
+
+  final List<int> visited;
+}
+
+/// 一局的状态。
+class TraversalState {
+  TraversalState(this.question)
+      : answer = question.answer,
+        visited = <int>[],
+        _history = <_Snapshot>[],
+        locked = false;
+
+  final TraversalQuestion question;
+  final List<int> answer;
+  final List<int> visited;
+  final List<_Snapshot> _history;
+
+  /// 点错后锁定，必须先撤销。
+  bool locked;
+
+  bool get canUndo => _history.isNotEmpty || locked;
+
+  /// 下一个该访问的值。
+  int? get want => visited.length < answer.length ? answer[visited.length] : null;
+
+  bool get solved => visited.length == answer.length;
+
+  void _pushHistory() {
+    _history.add(_Snapshot(List<int>.from(visited)));
+  }
+
+  /// 点一个节点。
+  TraversalResult pickCell(int value) {
+    if (locked) {
+      return const TraversalResult(
+          TraversalOutcome.blocked, '先点「撤销」退回刚才那一步，再想想。');
+    }
+    if (visited.contains(value)) {
+      return TraversalResult(
+          TraversalOutcome.alreadyPicked,
+          '$value 已经访问过了，同一次遍历里每个节点只打卡一次。换个还没访问过的节点。',
+          pickedValue: value);
+    }
+    final wantValue = want;
+    if (wantValue == null) {
+      return const TraversalResult(TraversalOutcome.blocked, '已经全部访问完了。');
+    }
+
+    if (value != wantValue) {
+      // 点错：存快照 + 锁定，讲清为什么现在不该是这个节点。
+      _pushHistory();
+      locked = true;
+      final why = _why(value, wantValue);
+      return TraversalResult(
+        TraversalOutcome.pickedWrong,
+        '这一格该访问 $wantValue，你点了 $value。$why 点「撤销」退回再试。',
+        pickedValue: value,
+      );
+    }
+
+    _pushHistory();
+    visited.add(value);
+    if (visited.length == answer.length) {
+      return TraversalResult(
+        TraversalOutcome.solved,
+        '${question.tip}　访问顺序 ${visited.join(' → ')}——打卡完成！',
+        pickedValue: value,
+      );
+    }
+    final next = want!;
+    return TraversalResult(
+      TraversalOutcome.pickedGood,
+      '「$value」打卡成功，正是这一格要的。接着找 $next。',
+      pickedValue: value,
+    );
+  }
+
+  /// 解释为什么现在不该访问 value，而该访问 wantValue。
+  String _why(int value, int wantValue) {
+    final order = question.order;
+    switch (order) {
+      case TraversalOrder.pre:
+      case TraversalOrder.inward:
+      case TraversalOrder.post:
+        // depth-first：先判断两者在树里的祖先/兄弟关系。
+        final anc = _ancestorChain(question.root, wantValue);
+        if (anc.contains(value)) {
+          return '$wantValue 是 $value 的后代：按${order.shortLabel}，'
+              '要先把 $wantValue 这边的子树走完，才轮到 $value。';
+        }
+        final ancV = _ancestorChain(question.root, value);
+        if (ancV.contains(wantValue)) {
+          return '$value 在 $wantValue 的子树里：按${order.shortLabel}还没轮到这棵子树，'
+              '得先访问 $wantValue。';
+        }
+        return '按${order.shortLabel}，现在轮到 $wantValue 所在的那一支，'
+            '还轮不到 $value。';
+      case TraversalOrder.level:
+        final depthWant = _depthOf(question.root, wantValue);
+        final depthV = _depthOf(question.root, value);
+        if (depthV > depthWant) {
+          return '$value 在第 ${depthV + 1} 层，$wantValue 在第 ${depthWant + 1} 层：'
+              '层序要先访问完上层，才轮到下层。';
+        }
+        return '同一层要按从左到右的顺序来，现在轮到 $wantValue，不是 $value。';
+    }
+  }
+
+  /// 撤销一步。
+  TraversalResult undo() {
+    if (_history.isEmpty && !locked) {
+      return const TraversalResult(TraversalOutcome.undone, '还没有可以撤销的操作。');
+    }
+    locked = false;
+    if (_history.isNotEmpty) {
+      final s = _history.removeLast();
+      visited
+        ..clear()
+        ..addAll(s.visited);
+    }
+    return const TraversalResult(TraversalOutcome.undone, '退回上一步，再想想。');
+  }
+}
+
+/// 从根到 value（含 value）的祖先链。
+List<int> _ancestorChain(TNode root, int value) {
+  final chain = <int>[];
+  bool walk(TNode n) {
+    chain.add(n.value);
+    if (n.value == value) return true;
+    if (n.left != null && walk(n.left!)) return true;
+    if (n.right != null && walk(n.right!)) return true;
+    chain.removeLast();
+    return false;
+  }
+
+  walk(root);
+  return chain;
+}
+
+/// 节点深度（根为 0）。
+int _depthOf(TNode root, int value) {
+  if (root.value == value) return 0;
+  if (root.left != null) {
+    final d = _depthOf(root.left!, value);
+    if (d >= 0) return d + 1;
+  }
+  if (root.right != null) {
+    final d = _depthOf(root.right!, value);
+    if (d >= 0) return d + 1;
+  }
+  return -1;
+}

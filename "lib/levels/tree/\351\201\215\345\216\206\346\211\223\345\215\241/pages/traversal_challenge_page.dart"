@@ -1,0 +1,292 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../../../../models/level.dart';
+import '../../../../logic/tree_model.dart';
+import '../logic/traversal_flow.dart';
+import '../widgets/traversal_scene.dart';
+import '../../../../theme.dart';
+
+/// 树主题关 1「遍历打卡」：给定树和遍历规则，玩家依次点节点凑出访问序列。
+/// 每一步先想再点，点错当场讲因果、锁定、可撤销；通关延迟弹窗。
+class TraversalChallengePage extends StatefulWidget {
+  const TraversalChallengePage({
+    super.key,
+    required this.level,
+    required this.onFinish,
+  });
+
+  final Level level;
+  final VoidCallback onFinish;
+
+  @override
+  State<TraversalChallengePage> createState() => _TraversalChallengePageState();
+}
+
+class _TraversalChallengePageState extends State<TraversalChallengePage>
+    with SingleTickerProviderStateMixin {
+  int _questionIndex = 0;
+  late TraversalState _state;
+  String _narration = '';
+  bool _narrationError = false;
+  int _wrongValue = -1;
+
+  late final AnimationController _anim;
+  TraversalAnimPhase _phase = TraversalAnimPhase.idle;
+  int _animValue = -1;
+  int _animGeneration = 0;
+  Timer? _completeTimer;
+  VoidCallback? _pendingAfterAnim;
+
+  bool get _isAnimating => _anim.isAnimating;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 550),
+    )
+      ..addListener(() {
+        if (mounted) setState(() {});
+      })
+      ..addStatusListener((status) {
+        if (status != AnimationStatus.completed || !mounted) return;
+        final cb = _pendingAfterAnim;
+        _pendingAfterAnim = null;
+        setState(() => _phase = TraversalAnimPhase.idle);
+        cb?.call();
+      });
+    _loadQuestion(0);
+  }
+
+  @override
+  void dispose() {
+    _completeTimer?.cancel();
+    _anim.dispose();
+    super.dispose();
+  }
+
+  void _loadQuestion(int index) {
+    _animGeneration++;
+    _completeTimer?.cancel();
+    if (_anim.isAnimating) _anim.stop();
+    _anim.reset();
+    _questionIndex = index;
+    _state = TraversalState(kTraversalQuestions[index]);
+    _phase = TraversalAnimPhase.idle;
+    _animValue = -1;
+    _wrongValue = -1;
+    _pendingAfterAnim = null;
+    _narrationError = false;
+    _narration = _introText(index);
+  }
+
+  void _resetQuestion() => setState(() => _loadQuestion(_questionIndex));
+
+  String _introText(int index) {
+    final q = kTraversalQuestions[index];
+    return '第 ${index + 1} 题 · ${q.title}\n'
+        '规则：${q.order.label}。\n'
+        '按这个规则，从根开始依次点节点，让访问顺序凑成 ${q.answer.join(' → ')}。'
+        '点错会当场告诉你为什么，可以撤销重来。';
+  }
+
+  void _say(String text, {bool error = false}) {
+    if (!mounted) return;
+    setState(() {
+      _narration = text;
+      _narrationError = error;
+    });
+  }
+
+  void _playFly(int value, VoidCallback after) {
+    final gen = _animGeneration;
+    _pendingAfterAnim = () {
+      if (!mounted || gen != _animGeneration) return;
+      after();
+    };
+    setState(() {
+      _phase = TraversalAnimPhase.flying;
+      _animValue = value;
+    });
+    _anim
+      ..reset()
+      ..forward();
+  }
+
+  void _onNodeTap(int value) {
+    if (_isAnimating) return;
+    final result = _state.pickCell(value);
+    switch (result.outcome) {
+      case TraversalOutcome.blocked:
+        _say(result.narration, error: true);
+        return;
+      case TraversalOutcome.alreadyPicked:
+        _say(result.narration, error: false);
+        return;
+      case TraversalOutcome.pickedWrong:
+        setState(() => _wrongValue = value);
+        _say(result.narration, error: true);
+        return;
+      case TraversalOutcome.pickedGood:
+      case TraversalOutcome.solved:
+        setState(() => _wrongValue = -1);
+        _say(result.narration);
+        _playFly(value, () {
+          if (_state.solved) {
+            _checkEnd();
+          } else {
+            _say('这一格打卡好了。下一格该访问 ${_state.want}——想想它在哪儿。');
+          }
+        });
+        return;
+      case TraversalOutcome.undone:
+        _say(result.narration);
+        return;
+    }
+  }
+
+  void _onUndo() {
+    if (_isAnimating) return;
+    final result = _state.undo();
+    setState(() => _wrongValue = -1);
+    _say(result.narration);
+    _checkEnd();
+  }
+
+  void _checkEnd() {
+    if (!_state.solved) return;
+    _completeTimer?.cancel();
+    final gen = _animGeneration;
+    _completeTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted && gen == _animGeneration) _showPassDialog();
+    });
+  }
+
+  void _showPassDialog() {
+    final q = kTraversalQuestions[_questionIndex];
+    final isLast = _questionIndex == kTraversalQuestions.length - 1;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('打卡完成！'),
+        content: Text(
+          '访问顺序 ${q.answer.join(' → ')}\n${q.tip}',
+          style: const TextStyle(
+            fontFamily: kFontFamily,
+            fontSize: 14,
+            height: 1.6,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              if (isLast) {
+                widget.onFinish();
+              } else {
+                setState(() => _loadQuestion(_questionIndex + 1));
+              }
+            },
+            child: Text(isLast ? '返回地图' : '下一题 →'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _narrationBox(String text, {required bool error}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      decoration: BoxDecoration(
+        color: error ? const Color(0xFFFFE9E4) : const Color(0xFFF1EFE8),
+        borderRadius: BorderRadius.circular(8),
+        border: error
+            ? Border.all(color: const Color(0xFFD9603B), width: 1.5)
+            : null,
+      ),
+      child: Text(
+        (error ? '✗ ' : '') + text,
+        style: TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: error ? 14 : 13,
+          height: 1.5,
+          fontWeight: FontWeight.w500,
+          color: error ? const Color(0xFFB53514) : const Color(0xFF4A4034),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = kTraversalQuestions[_questionIndex];
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.level.name)),
+      body: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _narrationBox(_narration, error: _narrationError),
+            const SizedBox(height: 6),
+            Text(
+              '第 ${_questionIndex + 1}/${kTraversalQuestions.length} 题 · '
+              '规则：${q.order.label} · 进度 ${_state.visited.length}/${q.answer.length}',
+              style: const TextStyle(
+                fontFamily: kFontFamily,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: Color(0xFF444441),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFD6CBB6)),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: FittedBox(
+                  fit: BoxFit.contain,
+                  child: TraversalScene(
+                    state: _state,
+                    onNodeTap: _onNodeTap,
+                    wrongValue: _wrongValue,
+                    phase: _phase,
+                    progress: _anim.value,
+                    animValue: _animValue,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _isAnimating || !_state.canUndo ? null : _onUndo,
+                    child: const Text('撤销'),
+                  ),
+                ),
+              ],
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _resetQuestion,
+                child: const Text('重置本题'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

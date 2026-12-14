@@ -1,0 +1,308 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../../../../models/level.dart';
+import '../logic/pop_order_flow.dart';
+import '../widgets/pop_order_scene.dart';
+import '../../../../theme.dart';
+
+/// 栈主题关 1「出栈顺序」：入栈顺序固定，玩家自己决定何时入栈、何时出栈，
+/// 凑出目标序列。每一步都要先想再按，做错当场讲因果，并可撤销单步。
+class PopOrderChallengePage extends StatefulWidget {
+  const PopOrderChallengePage({
+    super.key,
+    required this.level,
+    required this.onFinish,
+  });
+
+  final Level level;
+  final VoidCallback onFinish;
+
+  @override
+  State<PopOrderChallengePage> createState() => _PopOrderChallengePageState();
+}
+
+class _PopOrderChallengePageState extends State<PopOrderChallengePage>
+    with SingleTickerProviderStateMixin {
+  int _questionIndex = 0;
+  late PopOrderState _state;
+  String _narration = '';
+  bool _narrationError = false;
+  bool _deadEndShown = false; // 做不到的题：撞墙提示是否已给过
+
+  late final AnimationController _anim;
+  PopOrderAnimPhase _phase = PopOrderAnimPhase.idle;
+  int _animGeneration = 0;
+  Timer? _completeTimer;
+  VoidCallback? _pendingAfterAnim; // 动画播完要执行的回调（播完即清空）
+
+  bool get _isAnimating => _anim.isAnimating;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    )
+      ..addListener(() {
+        if (mounted) setState(() {});
+      })
+      ..addStatusListener((status) {
+        if (status != AnimationStatus.completed || !mounted) return;
+        final cb = _pendingAfterAnim;
+        _pendingAfterAnim = null;
+        setState(() => _phase = PopOrderAnimPhase.idle);
+        cb?.call();
+      });
+    _loadQuestion(0);
+  }
+
+  @override
+  void dispose() {
+    _completeTimer?.cancel();
+    _anim.dispose();
+    super.dispose();
+  }
+
+  void _loadQuestion(int index) {
+    _animGeneration++;
+    _completeTimer?.cancel();
+    if (_anim.isAnimating) _anim.stop();
+    _anim.reset();
+    _questionIndex = index;
+    _state = PopOrderState(kPopOrderQuestions[index]);
+    _phase = PopOrderAnimPhase.idle;
+    _pendingAfterAnim = null;
+    _deadEndShown = false;
+    _narrationError = false;
+    _narration = _introText(index);
+  }
+
+  void _resetQuestion() => setState(() => _loadQuestion(_questionIndex));
+
+  String _introText(int index) {
+    final q = kPopOrderQuestions[index];
+    return '第 ${index + 1} 题 · ${q.title}\n'
+        '入栈顺序固定是 1 到 ${q.count}，你不能挑、不能跳；'
+        '每一步只能选「入栈」或「出栈」，出栈只能拿最上面那块。\n'
+        '目标：让出来的顺序变成 ${q.target.join(' → ')}。'
+        '先想好这一步该入还是该出，再按按钮。';
+  }
+
+  /// 统一旁白入口，错误态用红底醒目样式。
+  void _say(String text, {bool error = false}) {
+    if (!mounted) return;
+    setState(() {
+      _narration = text;
+      _narrationError = error;
+    });
+  }
+
+  void _askPrediction() {
+    final next = _state.nextToPush <= _state.question.count
+        ? '下一个待入栈的是 ${_state.nextToPush}'
+        : '数都入栈完了';
+    final top = _state.stack.isEmpty ? '栈是空的' : '栈顶是 ${_state.stack.last}';
+    _say('$next，$top。这一格要 ${_state.question.target[_state.output.length]}——'
+        '你现在该「入栈」还是「出栈」？先想好再按。');
+  }
+
+  /// 播一段飞牌动画，播完执行 [after]。
+  void _play(PopOrderAnimPhase phase, VoidCallback after) {
+    final gen = _animGeneration;
+    _pendingAfterAnim = () {
+      if (!mounted || gen != _animGeneration) return;
+      after();
+    };
+    setState(() => _phase = phase);
+    _anim
+      ..reset()
+      ..forward();
+  }
+
+  void _onPush() {
+    if (_isAnimating) return;
+    final result = _state.push();
+    final isErr = result.outcome == PopOrderOutcome.noMorePush;
+    _say(result.narration, error: isErr);
+    if (isErr) return;
+    _play(PopOrderAnimPhase.pushing, () {
+      _say('「${_state.stack.last}」已经在栈顶了。现在该入栈还是出栈？');
+      _checkEnd();
+    });
+  }
+
+  void _onPop() {
+    if (_isAnimating) return;
+    final result = _state.pop();
+    final isErr = result.outcome == PopOrderOutcome.popEmpty ||
+        result.outcome == PopOrderOutcome.poppedBad;
+    _say(result.narration, error: isErr);
+    if (result.outcome == PopOrderOutcome.popEmpty) return;
+    _play(PopOrderAnimPhase.popping, () {
+      _checkEnd();
+      if (!_state.solved && !_state.deadEnd) _askPrediction();
+    });
+  }
+
+  void _onUndo() {
+    if (_isAnimating) return;
+    final result = _state.undo();
+    _say(result.narration);
+    _deadEndShown = false;
+    _checkEnd();
+  }
+
+  /// 过关 / 撞墙判定。过关先停一下让玩家看清序列，再弹窗。
+  void _checkEnd() {
+    if (_state.solved) {
+      _completeTimer?.cancel();
+      final gen = _animGeneration;
+      _completeTimer = Timer(const Duration(milliseconds: 1200), () {
+        if (mounted && gen == _animGeneration) _showPassDialog();
+      });
+      return;
+    }
+    if (_state.deadEnd && !_deadEndShown) {
+      _deadEndShown = true;
+      final q = _state.question;
+      _say('${q.title}：${q.tip}\n可以点「撤销」退回，换个顺序再试。', error: true);
+    }
+  }
+
+  // ── 弹窗 ─────────────────────────────────────────────
+
+  void _showPassDialog() {
+    final q = kPopOrderQuestions[_questionIndex];
+    final isLast = _questionIndex == kPopOrderQuestions.length - 1;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('过关！'),
+        content: Text(
+          '出栈顺序 ${q.target.join(' → ')} 凑出来了。\n${q.tip}',
+          style: const TextStyle(
+            fontFamily: kFontFamily,
+              fontSize: 14, height: 1.6, fontWeight: FontWeight.w500),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              if (isLast) {
+                widget.onFinish();
+              } else {
+                setState(() => _loadQuestion(_questionIndex + 1));
+              }
+            },
+            child: Text(isLast ? '返回地图' : '下一题 →'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── 界面 ─────────────────────────────────────────────
+
+  Widget _narrationBox(String text, {required bool error}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      decoration: BoxDecoration(
+        color: error ? const Color(0xFFFFE9E4) : const Color(0xFFF1EFE8),
+        borderRadius: BorderRadius.circular(8),
+        border: error
+            ? Border.all(color: const Color(0xFFD9603B), width: 1.5)
+            : null,
+      ),
+      child: Text(
+        (error ? '✗ ' : '') + text,
+        style: TextStyle(
+          fontFamily: kFontFamily,
+            fontSize: error ? 15 : 14,
+            height: 1.55,
+            fontWeight: FontWeight.w500,
+            color: error ? const Color(0xFFB53514) : const Color(0xFF4A4034)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = kPopOrderQuestions[_questionIndex];
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.level.name)),
+      body: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _narrationBox(_narration, error: _narrationError),
+            const SizedBox(height: 6),
+            Text(
+              '第 ${_questionIndex + 1}/${kPopOrderQuestions.length} 题 · '
+              '目标：${q.target.join(' → ')}',
+              style: const TextStyle(
+                fontFamily: kFontFamily,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF444441)),
+            ),
+            const SizedBox(height: 6),
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFD6CBB6)),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: FittedBox(
+                  fit: BoxFit.contain,
+                  child: PopOrderScene(
+                    state: _state,
+                    phase: _phase,
+                    progress: _anim.value,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: _isAnimating ? null : _onPush,
+                    child: const Text('入栈 →'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: _isAnimating ? null : _onPop,
+                    child: const Text('出栈 →'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton(
+                  onPressed: _isAnimating || !_state.canUndo ? null : _onUndo,
+                  child: const Text('撤销'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _resetQuestion,
+                child: const Text('重置本题'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

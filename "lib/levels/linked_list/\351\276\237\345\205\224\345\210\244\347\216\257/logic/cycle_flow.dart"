@@ -1,0 +1,145 @@
+import 'dart:math';
+
+/// 链表主题关 2「龟兔判环」——关卡数据与规则（纯逻辑，不含任何界面代码）。
+///
+/// 链表用数组表示：
+///  - 节点下标 0..x-1，玩家看到的编号 = 下标 + 1（1 号、2 号……）；
+///  - next[i] = i 号节点指向的下一个节点下标；-1 表示指向「结束牌」。
+///
+/// 随机生成规则（方案 A：链表长度对玩家保密）：
+///  - x ∈ [6, 19]；
+///  - 有环 / 无环各一半概率；
+///  - 有环时末尾固定指回 1 号节点（下标 0）：是"纯环"，没有尾巴。
+///    开局两针同在 1 号不算相遇——停止判定只在指针移动之后做。
+class CyclePuzzle {
+  CyclePuzzle({
+    required this.next,
+    required this.hasCycle,
+    required this.entryIndex,
+  });
+
+  /// next[i]：i 号节点（下标）指向的下一个节点下标；-1 = 结束牌。
+  final List<int> next;
+
+  final bool hasCycle;
+
+  /// 有环时恒为 0（1 号节点：纯环入口）；无环时为 -1，无意义。
+  final int entryIndex;
+
+  int get nodeCount => next.length;
+
+  /// 随机生成一道题。
+  static CyclePuzzle generate(Random rng) {
+    final x = 6 + rng.nextInt(14); // 6..19
+    final next = List<int>.filled(x, 0);
+    // 先按"无环"串好：0→1→…→x-1→结束牌。
+    for (var i = 0; i < x - 1; i++) {
+      next[i] = i + 1;
+    }
+    next[x - 1] = -1;
+
+    if (!hasCycleFlag(rng)) {
+      return CyclePuzzle(next: next, hasCycle: false, entryIndex: -1);
+    }
+
+    // 有环：把最后一根箭头从"结束牌"改指回 1 号节点（下标 0）。
+    // 整条链就是纯环，没有尾巴；回头箭头在画面上刻意不画，不暴露结构。
+    next[x - 1] = 0;
+    return CyclePuzzle(next: next, hasCycle: true, entryIndex: 0);
+  }
+
+  static bool hasCycleFlag(Random rng) => rng.nextBool();
+}
+
+/// 停止事件：无 = 还在走；metEnd = 兔子走到结束牌；metEach = 两针相遇。
+enum CycleStop { none, metEnd, metEach }
+
+/// 一局的状态：两个指针的位置与步数。
+///
+/// 坐标约定：位置用节点下标表示，-1 表示"在结束牌上"。
+/// 步数 = 跨过几根箭头（走过几个节点）。
+class CycleState {
+  CycleState(this.puzzle)
+      : harePos = 0,
+        tortPos = 0,
+        hareSteps = 0,
+        tortSteps = 0,
+        maxSeen = 0,
+        hareSubStep = 0,
+        stop = CycleStop.none;
+
+  final CyclePuzzle puzzle;
+
+  int harePos; // 兔子所在节点下标，-1 = 结束牌
+  int tortPos; // 乌龟所在节点下标（本关乌龟永远到不了结束牌）
+  int hareSteps; // 兔子已走的格数
+  int tortSteps; // 乌龟已走的格数
+  int maxSeen; // 兔子到过的最大下标（总览条"发现式"显示用）
+  int hareSubStep; // 0 = 本回合未跳；1 = 兔子已跳第 1 格，等画面播第 2 格
+
+  CycleStop stop;
+
+  bool get isStopped => stop != CycleStop.none;
+
+  /// 正在播放兔子的第二格：此时页面不再接收下一次「下一步」。
+  bool get isAnimating => hareSubStep == 1 && !isStopped;
+
+  /// 兔子跳第 1 格。
+  ///
+  /// 拆成两拍是为了让玩家真的看见“兔子走 2 格”：
+  /// 两节点小环里兔子跳两格会回到原处，如果只画终点，看起来就像卡住了。
+  /// 停止判定：任一小步落到结束牌 → metEnd；踩到乌龟 → metEach。
+  void stepHareOnce() {
+    if (isStopped || hareSubStep != 0 || harePos < 0) return;
+    harePos = puzzle.next[harePos];
+    hareSteps++;
+    if (harePos < 0) {
+      stop = CycleStop.metEnd;
+      hareSubStep = 0;
+      return;
+    }
+    if (harePos > maxSeen) maxSeen = harePos;
+    if (harePos == tortPos) {
+      stop = CycleStop.metEach;
+      hareSubStep = 0;
+      return;
+    }
+    hareSubStep = 1;
+  }
+
+  /// 兔子跳第 2 格，随后乌龟走 1 格。
+  void finishRound() {
+    if (isStopped || hareSubStep != 1) return;
+
+    if (harePos >= 0) {
+      harePos = puzzle.next[harePos];
+      hareSteps++;
+      if (harePos < 0) {
+        stop = CycleStop.metEnd;
+        hareSubStep = 0;
+        return;
+      }
+      if (harePos > maxSeen) maxSeen = harePos;
+      if (harePos == tortPos) {
+        stop = CycleStop.metEach;
+        hareSubStep = 0;
+        return;
+      }
+    }
+
+    if (tortPos >= 0) {
+      tortPos = puzzle.next[tortPos];
+      tortSteps++;
+      if (tortPos >= 0 && tortPos == harePos) {
+        stop = CycleStop.metEach;
+      }
+    }
+    hareSubStep = 0;
+  }
+
+  /// 一次性推进一整回合（给测试/纯逻辑调用；UI 用上面两个方法分拍播）。
+  void step() {
+    stepHareOnce();
+    if (!isStopped && hareSubStep == 1) finishRound();
+  }
+}

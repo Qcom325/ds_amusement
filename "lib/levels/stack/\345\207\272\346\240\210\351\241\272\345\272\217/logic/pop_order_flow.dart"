@@ -1,0 +1,230 @@
+/// 栈主题关 1「出栈顺序」——入栈顺序固定 1..N，玩家自己决定何时入栈、何时出栈，
+/// 目标是让出栈顺序凑出指定的序列。纯逻辑，无界面代码。
+///
+/// 玩家操作只有两个：
+///  - 入栈：把“下一个还没入栈的数”压进栈顶（顺序不可跳）；
+///  - 出栈：把栈顶拿出来，追加到输出序列末尾。
+///
+/// 教学点：
+///  1. 后进先出——栈顶只能拿最新的那个；
+///  2. 想要某个数，就得先把比它早的数压进去、让它出现在栈顶，才能弹出来——
+///     第三题用 5 个数多次交错，把这个规律练熟。
+///  三题都可解，玩家一定能靠正确操作通关。
+///
+/// 判定与画面分离：这里只管状态转移和文案；动画由 scene 根据 phase/progress 画。
+
+/// 一道题：入栈顺序固定 1..count，目标出栈序列 [target]。
+class PopOrderQuestion {
+  const PopOrderQuestion({
+    required this.count,
+    required this.target,
+    required this.achievable,
+    required this.title,
+    required this.tip,
+  });
+
+  final int count;
+  final List<int> target;
+
+  /// 该目标序列能否由栈得到（第三题为 false，专门用来教“做不到”）。
+  final bool achievable;
+
+  /// 关卡小标题（旁白里显示）。
+  final String title;
+
+  /// 通关/撞墙后点破的那一句。
+  final String tip;
+}
+
+/// 三题递进（全部可解）：
+///  ① 4321：全入再全出，认识“后进先出”；
+///  ② 2431：交错进出，必须交替操作；
+///  ③ 35421：5 个数、多次交错——想拿 5 先把 3、4、5 压进去，
+///           弹掉 5、4 后栈顶才是 2，最后弹 1。
+const List<PopOrderQuestion> kPopOrderQuestions = [
+  PopOrderQuestion(
+    count: 4,
+    target: [4, 3, 2, 1],
+    achievable: true,
+    title: '全部进去，再全部出来',
+    tip: '1 先进去被压在最底下，所以最后才出来——这就是「后进先出」。',
+  ),
+  PopOrderQuestion(
+    count: 4,
+    target: [2, 4, 3, 1],
+    achievable: true,
+    title: '进去一点，出来一点',
+    tip: '想先拿 2，就把 1、2 推进去再弹 2；后面的数等用到时再推，不必一次全推进去。',
+  ),
+  PopOrderQuestion(
+    count: 5,
+    target: [3, 5, 4, 2, 1],
+    achievable: true,
+    title: '五次交错，稳住节奏',
+    tip: '想把 3 第一个拿出来：先把 1、2、3 推进去，栈顶就是 3，弹出。'
+        '接着要 5：把 4、5 推进去，连弹 5、4。这时栈顶是 2，弹出，最后弹 1。'
+        '记住：想要的数得先让它出现在栈顶。',
+  ),
+];
+
+/// 一次操作的结果种类。
+enum PopOrderOutcome {
+  pushed, // 入栈成功
+  poppedGood, // 出栈成功且正好是目标这一格
+  poppedBad, // 出栈了但不是目标要的（记一格错，允许撤销）
+  popEmpty, // 栈空还想出栈（被拦下）
+  noMorePush, // 数都入完了还想入栈（被拦下）
+  undone, // 撤销了一步
+  solved, // 凑齐目标，过关
+  impossible, // 做不到的序列：玩家已撞墙（栈空/全入完但没凑齐）
+}
+
+/// 一步操作的历史快照，供“撤销这一步”恢复。
+class _Snapshot {
+  _Snapshot(this.nextToPush, this.stack, this.output);
+
+  final int nextToPush;
+  final List<int> stack;
+  final List<int> output;
+}
+
+/// 一次操作的返回。
+class PopOrderResult {
+  const PopOrderResult(this.outcome, this.narration, {this.poppedValue});
+
+  final PopOrderOutcome outcome;
+  final String narration;
+
+  /// 本次出栈拿到的数（用于画面飞牌与错误提示）。
+  final int? poppedValue;
+}
+
+/// 一局的状态。
+class PopOrderState {
+  PopOrderState(this.question)
+      : nextToPush = 1,
+        stack = <int>[],
+        output = <int>[],
+        _history = <_Snapshot>[];
+
+  final PopOrderQuestion question;
+
+  int nextToPush; // 下一个待入栈的数（1..count，count+1 表示没有了）
+  final List<int> stack; // 栈，末尾 = 栈顶
+  final List<int> output; // 已出栈的序列
+  final List<_Snapshot> _history; // 操作历史，撤销用
+
+  bool get canUndo => _history.isNotEmpty;
+
+  /// 输出序列已经填满，且每一格都对上了目标 → 过关。
+  bool get solved =>
+      output.length == question.target.length &&
+      _matchesTargetUpTo(output.length);
+
+  /// 做不到的题：数全入完、栈也空了，但没凑齐 → 撞墙。
+  bool get deadEnd =>
+      !question.achievable && !solved && nextToPush > question.count && stack.isEmpty;
+
+  bool _matchesTargetUpTo(int len) {
+    for (var i = 0; i < len; i++) {
+      if (output[i] != question.target[i]) return false;
+    }
+    return true;
+  }
+
+  void _pushHistory() {
+    _history.add(_Snapshot(nextToPush, List<int>.from(stack), List<int>.from(output)));
+  }
+
+  /// 入栈：把下一个数压到栈顶（顺序固定，不能跳）。
+  PopOrderResult push() {
+    if (nextToPush > question.count) {
+      return const PopOrderResult(
+          PopOrderOutcome.noMorePush, '数字都按顺序入栈完了，只能出栈啦。');
+    }
+    _pushHistory();
+    final v = nextToPush++;
+    stack.add(v);
+    return PopOrderResult(
+      PopOrderOutcome.pushed,
+      '「$v」入栈，压在最上面——现在栈顶是 $v。',
+    );
+  }
+
+  /// 出栈：拿走栈顶，追加到输出序列。
+  PopOrderResult pop() {
+    if (stack.isEmpty) {
+      return const PopOrderResult(
+          PopOrderOutcome.popEmpty, '栈是空的，没有东西可以出栈——先入栈一个。');
+    }
+    _pushHistory();
+    final v = stack.removeLast();
+    final slot = output.length;
+    output.add(v);
+    final want = slot < question.target.length ? question.target[slot] : null;
+
+    if (want != null && v != want) {
+      // 出错了：告诉玩家为什么这个数进不了这一格。
+      final why = _explainMismatch(v, want);
+      return PopOrderResult(
+        PopOrderOutcome.poppedBad,
+        '出来的是 $v，可这一格要 $want。$why 点「撤销」退回这一步再想想。',
+        poppedValue: v,
+      );
+    }
+    if (output.length == question.target.length) {
+      return PopOrderResult(
+        PopOrderOutcome.solved,
+        '${question.tip}　出栈顺序 ${output.join(' → ')}——过关！',
+        poppedValue: v,
+      );
+    }
+    return PopOrderResult(
+      PopOrderOutcome.poppedGood,
+      '「$v」出栈，正好是这一格要的。接着来。',
+      poppedValue: v,
+    );
+  }
+
+  /// 解释“为什么现在拿到的是 v 而不是想要的 want”。
+  String _explainMismatch(int v, int want) {
+    if (want > v && want <= question.count) {
+      return '$want 还没入栈，而且按顺序它要排在 $v 后面——现在轮不到它。';
+    }
+    // want < v：want 更早入栈，被压在下面了。
+    return '$want 比 $v 早入栈，被压在下面；要拿它，得先把上面的拿走。';
+  }
+
+  /// 撤销上一步（入栈或出栈），回到操作前的状态。
+  PopOrderResult undo() {
+    if (_history.isEmpty) {
+      return const PopOrderResult(PopOrderOutcome.undone, '还没有可以撤销的操作。');
+    }
+    final s = _history.removeLast();
+    nextToPush = s.nextToPush;
+    stack
+      ..clear()
+      ..addAll(s.stack);
+    output
+      ..clear()
+      ..addAll(s.output);
+    return const PopOrderResult(PopOrderOutcome.undone, '退回上一步，再想想。');
+  }
+}
+
+/// 校验目标序列是不是一个合法的出栈排列（出题自检 / 测试用）。
+/// 用栈模拟：依次把 1..count 入栈，每到目标的一项就弹出栈顶比对；
+/// 全部比对成功且没有多余元素 → 可得到。
+bool isAchievableByStack(int count, List<int> target) {
+  if (target.length != count) return false;
+  final stack = <int>[];
+  var next = 1;
+  for (final want in target) {
+    while (stack.isEmpty || stack.last != want) {
+      if (next > count) return false;
+      stack.add(next++);
+    }
+    stack.removeLast();
+  }
+  return stack.isEmpty && next > count;
+}

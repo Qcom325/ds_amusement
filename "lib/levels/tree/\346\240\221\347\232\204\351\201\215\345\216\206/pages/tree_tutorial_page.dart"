@@ -1,0 +1,429 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../logic/tree_tutorial_flow.dart';
+import '../widgets/tree_tutorial_scene.dart';
+import '../../../../logic/tree_model.dart';
+import '../../../../widgets/hint_dialog.dart';
+import '../../../../theme.dart';
+
+/// 树主题教学关「树的遍历」：
+/// 第一页 认识树 → 第二页 深度优先（前/中/后序）→ 第三页 广度优先（层序）。
+///
+/// 节奏对齐队列/栈教学：每页先逐步演示（点「下一步」，探险家一格格走），
+/// 演示完解锁「自由尝试」；认识页可点节点听讲解；走完最后一步「完成」亮起。
+class TreeTutorialPage extends StatefulWidget {
+  const TreeTutorialPage({super.key, required this.onFinish});
+
+  final VoidCallback onFinish;
+
+  @override
+  State<TreeTutorialPage> createState() => _TreeTutorialPageState();
+}
+
+class _TreeTutorialPageState extends State<TreeTutorialPage> {
+  static const List<String> _pageTitles = ['认识树', '深度优先', '广度优先'];
+  static const Color _hiCol = Color(0xFF4A90D9);
+
+  int _page = 0;
+
+  // 认识页
+  int _selectedFact = 0;
+
+  // 深度优先页：三种顺序依次演示
+  static const List<TraversalOrder> _dfsOrders = [
+    TraversalOrder.pre,
+    TraversalOrder.inward,
+    TraversalOrder.post,
+  ];
+  int _dfsOrderIdx = 0;
+  int _dfsStep = 0; // 当前演示到第几步（-1 表示还没开始）
+  bool _dfsDemoDone = false;
+
+  // 广度优先页
+  int _layerStep = 0;
+  bool _layerDemoDone = false;
+
+  bool _busy = false;
+  double _animT = 1;
+  Timer? _animTimer;
+  int _animEpoch = 0;
+
+  @override
+  void dispose() {
+    _animTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _showHint(String message) => showHint(context, message);
+
+  void _animate(void Function(double t) onTick, {VoidCallback? onDone}) {
+    _animTimer?.cancel();
+    final epoch = ++_animEpoch;
+    final start = DateTime.now();
+    const durationMs = 900;
+    _animTimer = Timer.periodic(const Duration(milliseconds: 30), (timer) {
+      if (epoch != _animEpoch || !mounted) {
+        timer.cancel();
+        return;
+      }
+      final t = (DateTime.now().difference(start).inMilliseconds / durationMs)
+          .clamp(0.0, 1.0)
+          .toDouble();
+      _animT = t;
+      onTick(t);
+      if (t >= 1) {
+        timer.cancel();
+        _animTimer = null;
+        onDone?.call();
+      }
+    });
+  }
+
+  // ── 第一页：认识树 ─────────────────────────────────
+
+  void _onNodeTap(int value) {
+    final idx = kNodeFacts.indexWhere((f) => f.value == value);
+    setState(() => _selectedFact = idx >= 0 ? idx : 0);
+  }
+
+  // ── 第二页：深度优先 ───────────────────────────────
+
+  List<DfsStep> get _dfsSteps => dfsSteps(_dfsOrders[_dfsOrderIdx]);
+
+  void _dfsNext() {
+    if (_busy) return;
+    final steps = _dfsSteps;
+    if (_dfsStep + 1 >= steps.length) {
+      // 这一趟走完，切下一种顺序或结束演示。
+      if (_dfsOrderIdx + 1 >= _dfsOrders.length) {
+        setState(() => _dfsDemoDone = true);
+        _showHint('三种顺序都走完了：同一棵树，访问的先后不一样。点「完成」进入层序遍历。');
+      } else {
+        setState(() {
+          _dfsOrderIdx++;
+          _dfsStep = -1;
+        });
+        _showHint('换一种顺序：${_dfsOrders[_dfsOrderIdx].label}。再看探险家怎么走。');
+      }
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _animT = 0;
+      _dfsStep++;
+    });
+    _animate((t) => setState(() {}), onDone: () {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _showHint(steps[_dfsStep].narration);
+    });
+  }
+
+  // ── 第三页：广度优先 ───────────────────────────────
+
+  List<LayerStep> get _layerStepList => layerSteps();
+
+  void _layerNext() {
+    if (_busy) return;
+    final steps = _layerStepList;
+    if (_layerStep + 1 >= steps.length) {
+      setState(() => _layerDemoDone = true);
+      _showHint('层序遍历就是「一层一层铺开」——和迷宫探路里队列的做法一样。点「完成」结束教学。');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _animT = 0;
+      _layerStep++;
+    });
+    _animate((t) => setState(() {}), onDone: () {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _showHint(steps[_layerStep].narration);
+    });
+  }
+
+  // ── 界面 ────────────────────────────────────────────
+
+  Widget _pageChips() {
+    return Row(
+      children: [
+        for (var i = 0; i < _pageTitles.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              label: Text(_pageTitles[i]),
+              selected: i == _page,
+              onSelected: (_) {},
+              selectedColor: _hiCol,
+              labelStyle: TextStyle(
+                fontFamily: kFontFamily,
+                fontWeight: FontWeight.w500,
+                color: i == _page ? Colors.white : const Color(0xFF8C8172),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _scene({int highlight = -1, int explorer = -1,
+    List<int> visited = const <int>[], String sideTitle = '', String sideText = '',
+    int explorerFrom = -1}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFDF6),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFD6CBB6)),
+      ),
+      child: Center(
+        child: TreeTutorialScene(
+          page: _page,
+          onNodeTap: _onNodeTap,
+          highlightValue: highlight,
+          explorerValue: explorer,
+          visited: visited,
+          sideTitle: sideTitle,
+          sideText: sideText,
+          explorerFrom: explorerFrom,
+          animProgress: _animT,
+        ),
+      ),
+    );
+  }
+
+  Widget _mainButton({required String label, required VoidCallback onPressed}) {
+    return ElevatedButton(
+      onPressed: _busy ? null : onPressed,
+      style: ElevatedButton.styleFrom(
+          backgroundColor: _hiCol, foregroundColor: Colors.white),
+      child: Text(label),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('教学：树的遍历')),
+      body: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _pageChips(),
+            const SizedBox(height: 8),
+            Expanded(child: SingleChildScrollView(child: _buildPage())),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPage() {
+    switch (_page) {
+      case 0:
+        return _buildIntro();
+      case 1:
+        return _buildDfs();
+      default:
+        return _buildLayer();
+    }
+  }
+
+  Widget _buildIntro() {
+    final fact = kNodeFacts[_selectedFact];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _scene(
+          highlight: fact.value,
+          sideTitle: fact.title,
+          sideText: fact.detail,
+        ),
+        const SizedBox(height: 12),
+        _sectionTitle('树是什么？'),
+        _sectionBody(
+          '树是一种「一对多」的结构：每个节点可以有多个子节点，但除了根，'
+          '每个节点只有一个父节点。最上面的是根，最下面不再分叉的是叶子。'
+          '从根到某个节点经过几条线，就是它的深度（第几层）。'),
+        _sectionTitle('动手点一点'),
+        _sectionBody('点上面树里的任意节点，右边会讲它是根、叶子、父节点还是子树。'),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerRight,
+          child: _mainButton(
+            label: '下一页：深度优先 →',
+            onPressed: () {
+              setState(() => _page = 1);
+              _showHint('深度优先：探险家从根出发，一条路走到头再回头。先演示「前序」。');
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDfs() {
+    final order = _dfsOrders[_dfsOrderIdx];
+    final steps = _dfsSteps;
+    final shown = _dfsStep < 0 ? <int>[] : steps.sublist(0, _dfsStep + 1).map((s) => s.visit).toList();
+    final explorer = _dfsStep < 0 ? -1 : steps[_dfsStep].visit;
+    final explorerFrom = _dfsStep <= 0 ? -1 : steps[_dfsStep - 1].visit;
+    final sideText = _dfsDemoDone
+        ? '前序、中序、后序是三种「深度优先」走法，区别只在：根什么时候打卡。\n'
+            '前序：根最先；中序：根在中间；后序：根最后。'
+        : '现在演示：${order.label}。探险家走到哪个节点，就给它打卡一个序号。';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _scene(
+          highlight: explorer,
+          explorer: explorer,
+          explorerFrom: explorerFrom,
+          visited: shown,
+          sideTitle: _dfsDemoDone ? '三种顺序的区别' : order.label,
+          sideText: sideText,
+        ),
+        const SizedBox(height: 10),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              _dfsDemoDone
+                  ? '演示完成 · 当前：${order.shortLabel}'
+                  : '第 ${_dfsOrderIdx + 1}/3 种顺序 · 第 ${_dfsStep + 1}/${steps.length} 步',
+              style: const TextStyle(
+                fontFamily: kFontFamily,
+                fontWeight: FontWeight.w500,
+                fontSize: 12,
+                color: Color(0xFF8C8172),
+              ),
+            ),
+            Row(
+              children: [
+                if (_dfsDemoDone)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: OutlinedButton(
+                      onPressed: () {
+                        setState(() {
+                          _page = 2;
+                          _layerStep = -1;
+                        });
+                        _showHint('广度优先：换个走法，一层一层铺开。');
+                      },
+                      child: const Text('下一页 →'),
+                    ),
+                  ),
+                _mainButton(
+                  label: _dfsDemoDone ? '再看一遍' : '下一步',
+                  onPressed: _dfsDemoDone
+                      ? () {
+                          setState(() {
+                            _dfsDemoDone = false;
+                            _dfsOrderIdx = 0;
+                            _dfsStep = -1;
+                          });
+                        }
+                      : _dfsNext,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLayer() {
+    final steps = _layerStepList;
+    final shown = <int>[];
+    for (var i = 0; i <= _layerStep && i < steps.length; i++) {
+      shown.addAll(steps[i].values);
+    }
+    final sideText = _layerDemoDone
+        ? '层序从上到下、每层从左到右。它有个大用处：离根近的节点先被访问——'
+            '这正是迷宫探路里「先探索近处格子」的道理。'
+        : (_layerStep < 0
+            ? '广度优先：一层一层扫。点「下一步」看探险家怎么按层访问。'
+            : steps[_layerStep].narration);
+    final explorerFrom = _layerStep <= 0 ? -1 : steps[_layerStep - 1].values.last;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _scene(
+          highlight: shown.isEmpty ? -1 : shown.last,
+          explorer: shown.isEmpty ? -1 : shown.last,
+          explorerFrom: explorerFrom,
+          visited: shown,
+          sideTitle: '广度优先 · 层序',
+          sideText: sideText,
+        ),
+        const SizedBox(height: 10),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              _layerDemoDone
+                  ? '演示完成'
+                  : '第 ${_layerStep + 1}/${steps.length} 层',
+              style: const TextStyle(
+                fontFamily: kFontFamily,
+                fontWeight: FontWeight.w500,
+                fontSize: 12,
+                color: Color(0xFF8C8172),
+              ),
+            ),
+            Row(
+              children: [
+                if (_layerDemoDone)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: _mainButton(label: '完成', onPressed: widget.onFinish),
+                  ),
+                _mainButton(
+                  label: _layerDemoDone ? '再看一遍' : '下一步',
+                  onPressed: _layerDemoDone
+                      ? () {
+                          setState(() {
+                            _layerDemoDone = false;
+                            _layerStep = -1;
+                          });
+                        }
+                      : _layerNext,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _sectionTitle(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: Text(text,
+          style: const TextStyle(
+            fontFamily: kFontFamily,
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+            color: Color(0xFF5F5E5A),
+          )),
+    );
+  }
+
+  Widget _sectionBody(String text) {
+    return Text(text,
+        style: const TextStyle(
+          fontFamily: kFontFamily,
+          fontWeight: FontWeight.w500,
+          fontSize: 13,
+          height: 1.6,
+          color: Color(0xFF5F5E5A),
+        ));
+  }
+}

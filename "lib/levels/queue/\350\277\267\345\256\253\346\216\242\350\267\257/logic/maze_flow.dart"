@@ -1,0 +1,449 @@
+/// 队列主题关 2「迷宫探路」——BFS（广度优先搜索）的交互版（纯逻辑）。
+///
+/// 迷宫是「格子」而不是图论节点：S 起点、E 出口、# 墙、X 怪物、. 空地。
+/// 玩家扮演站在迷宫里的「勇者」。勇者每到一个格子，就会看到四周还没入队的
+/// 格子（下面叫「可见格」）；点它们，让它们进入队伍尾部。等周围的格子
+/// 都入队了，勇者稍等一下，队头会自动出队，勇者走向那一格，再报出新的可见格。
+/// 如果附近实在没有新格子可入队，就只能让队头出队、勇者走过去。
+/// 因为队列先进先出，离起点近的格子一定先被探索，所以第一次摸到出口
+/// 就是最短安全路线。墙和怪物不会入队，走过的格子不会重复入队。
+///
+/// 没有演示、也没有「猜队头」：玩家只做一件事——点勇者能看到的格子入队。
+/// 走到出口即通关。全程不需要「图 / 树」术语。
+library;
+
+/// 一格的类型。
+enum MazeCell { floor, wall, monster, start, exit }
+
+/// 当前等待玩家做什么。
+enum MazePhase {
+  enqueue, // 等玩家点「可见格」入队
+  advance, // 周围都入队了，等页面自动让队头出队、勇者走过去
+  done, // 已到出口
+}
+
+/// 一次操作的结果，[fromCell]/[toCell]/[enqueuedCells] 供画面做动画。
+enum MazeOutcome {
+  enqueued, // 玩家点的格子成功入队
+  enqueueWrong, // 点进队尾的格子不是当前的可见格
+  advanced, // 队头自动出队，勇者走向它（未到出口）
+  solved, // 走到出口，通关
+  waiting, // 周围都入队了，正在等自动前进，先别点
+  blocked, // 出错未撤销 / 已通关，禁止继续
+}
+
+class MazeResult {
+  const MazeResult(
+    this.outcome,
+    this.narration, {
+    this.fromCell = -1,
+    this.toCell = -1,
+    this.enqueuedCells = const <int>[],
+    this.dequeuedCell = -1,
+  });
+
+  final MazeOutcome outcome;
+  final String narration;
+
+  /// 角色移动动画：从哪格走到哪格（格子编号，0 基）。
+  final int fromCell;
+  final int toCell;
+
+  /// 入队动画：这一批新进队尾的格子编号。
+  final List<int> enqueuedCells;
+
+  /// 出队动画：从队头出去的格子编号（-1 表示本次没有出队）。
+  final int dequeuedCell;
+
+  bool get isError => outcome == MazeOutcome.enqueueWrong;
+}
+
+/// 一道迷宫题。
+class MazeQuestion {
+  const MazeQuestion({
+    required this.title,
+    required this.tip,
+    required this.grid,
+  });
+
+  final String title;
+  final String tip;
+
+  /// 每行等长字符串：'.' 空地、'#' 墙、'X' 怪物、'S' 起点、'E' 出口。
+  final List<String> grid;
+
+  int get rows => grid.length;
+  int get cols => grid.first.length;
+
+  /// 起点格编号（0 基，index = row * cols + col）。
+  int get startIndex {
+    for (var i = 0; i < rows * cols; i++) {
+      if (_cellAt(i) == MazeCell.start) return i;
+    }
+    return -1;
+  }
+
+  /// 出口格编号。
+  int get exitIndex {
+    for (var i = 0; i < rows * cols; i++) {
+      if (_cellAt(i) == MazeCell.exit) return i;
+    }
+    return -1;
+  }
+
+  MazeCell _cellAt(int index) {
+    final ch = grid[index ~/ cols][index % cols];
+    switch (ch) {
+      case '#':
+        return MazeCell.wall;
+      case 'X':
+        return MazeCell.monster;
+      case 'S':
+        return MazeCell.start;
+      case 'E':
+        return MazeCell.exit;
+      default:
+        return MazeCell.floor;
+    }
+  }
+}
+
+/// 三题循序渐进：题1 无障碍，只认「看到邻居→入队→走向队头」；
+/// 题2 加墙和怪物，学会它们不入队；题3 大迷宫绕路，近的先走也能到。
+const List<MazeQuestion> kMazeQuestions = [
+  MazeQuestion(
+    title: '第一步：看到邻居就入队',
+    tip: '这一关没有墙和怪物。勇者把看到的格子点进队尾，近的先走，第一次摸到出口就是最短路。',
+    grid: [
+      'S..E',
+      '....',
+      '....',
+      '....',
+    ],
+  ),
+  MazeQuestion(
+    title: '墙和怪物都不能入队',
+    tip: '怪物（X）和墙（#）不能入队；死胡同走不通，队伍会带勇者绕过去。',
+    grid: [
+      'S.#..',
+      '.X.#E',
+      '.....',
+      '#.X..',
+      '.....',
+    ],
+  ),
+  MazeQuestion(
+    title: '大迷宫：近的先走，绕远也能到',
+    tip: '不管迷宫多大，队伍保证按距离由近到远探索，所以第一次到出口就是最短安全路线。',
+    grid: [
+      'S..#.',
+      '.#...',
+      '...#.',
+      '.#X..',
+      '...#E',
+    ],
+  ),
+];
+
+/// 一步的快照，供「撤销一步」精确退回。
+class _Snapshot {
+  const _Snapshot(
+    this.queue,
+    this.visited,
+    this.explored,
+    this.position,
+    this.pending,
+    this.phase,
+    this.won,
+    this.locked,
+  );
+
+  final List<int> queue;
+  final Set<int> visited;
+  final List<int> explored;
+  final int position;
+  final List<int> pending;
+  final MazePhase phase;
+  final bool won;
+  final bool locked;
+}
+
+class MazeState {
+  MazeState(this.question)
+      : rows = question.rows,
+        cols = question.cols,
+        // 开局勇者已经站在起点：起点算已出队，队伍一开始是空的。
+        queue = <int>[],
+        visited = <int>{question.startIndex},
+        explored = <int>[question.startIndex],
+        pending = <int>[],
+        position = question.startIndex,
+        phase = MazePhase.enqueue,
+        _history = <_Snapshot>[],
+        won = false,
+        locked = false {
+    _refreshPending();
+  }
+
+  final MazeQuestion question;
+  final int rows;
+  final int cols;
+
+  /// 待探索队列：队头在 index 0，队尾在最后。放的是格子编号。
+  final List<int> queue;
+
+  /// 已经进过队列的格子（避免重复入队）。开局只有起点。
+  final Set<int> visited;
+
+  /// 已经走过的格子顺序。开局只有起点。
+  final List<int> explored;
+
+  /// 勇者当前能看到的格子：当前位置四周、还没入队的合法邻居。
+  final List<int> pending;
+
+  /// 角色勇者当前所在格。
+  int position;
+
+  MazePhase phase;
+  bool won;
+  bool locked;
+
+  final List<_Snapshot> _history;
+
+  int get cellCount => rows * cols;
+  int get head => queue.isEmpty ? -1 : queue.first;
+  int get exitIndex => question.exitIndex;
+  bool get canUndo => _history.isNotEmpty;
+
+  /// 勇者能看到的格子编号（1 基，和画布上的编号一致）。
+  List<int> get visibleCells => List<int>.of(pending);
+
+  /// 把可见格拼成「2、5、6」这样的文本；没有则给一句提示。
+  String get visibleText => pending.isEmpty
+      ? '没有新格子'
+      : pending.map((i) => '${i + 1}').join('、');
+
+  /// 某格的合法邻居（上、右、下、左；墙和怪物直接排除）。
+  /// 用固定的上右下左顺序，保证和 BFS 标准顺序一致。
+  List<int> neighborsOf(int index) {
+    final r = index ~/ cols;
+    final c = index % cols;
+    final out = <int>[];
+    void tryAdd(int nr, int nc) {
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) return;
+      final i = nr * cols + nc;
+      final cell = cellAt(i);
+      if (cell == MazeCell.wall || cell == MazeCell.monster) return;
+      out.add(i);
+    }
+
+    tryAdd(r - 1, c);
+    tryAdd(r, c + 1);
+    tryAdd(r + 1, c);
+    tryAdd(r, c - 1);
+    return out;
+  }
+
+  /// 供画布查询某格类型（公开只读）。
+  MazeCell cellAt(int index) {
+    final ch = question.grid[index ~/ cols][index % cols];
+    switch (ch) {
+      case '#':
+        return MazeCell.wall;
+      case 'X':
+        return MazeCell.monster;
+      case 'S':
+        return MazeCell.start;
+      case 'E':
+        return MazeCell.exit;
+      default:
+        return MazeCell.floor;
+    }
+  }
+
+  String labelOf(int index) =>
+      '第 ${index ~/ cols + 1} 行第 ${index % cols + 1} 列';
+
+  void _save() {
+    _history.add(_Snapshot(
+      List<int>.of(queue),
+      Set<int>.of(visited),
+      List<int>.of(explored),
+      position,
+      List<int>.of(pending),
+      phase,
+      won,
+      locked,
+    ));
+  }
+
+  /// 重算勇者在当前位置能看到的格子：四周合法且没入过队的邻居。
+  void _refreshPending() {
+    pending.clear();
+    for (final n in neighborsOf(position)) {
+      if (!visited.contains(n)) pending.add(n);
+    }
+  }
+
+  /// 玩家点迷宫里的一格，把勇者看到的格子放进队伍尾部。
+  MazeResult pickCell(int index) {
+    if (locked) {
+      return const MazeResult(MazeOutcome.blocked,
+          '上一步点错了，先点「撤销一步」退回去，再重新点。');
+    }
+    if (won || phase == MazePhase.done) {
+      return const MazeResult(MazeOutcome.solved, '已经走到出口啦！');
+    }
+    if (phase == MazePhase.advance) {
+      return const MazeResult(MazeOutcome.waiting,
+          '附近没有格子能入队了——现在只能让队头出队走过去，先看清楚这句话，稍等一下。');
+    }
+    if (!pending.contains(index)) {
+      // 点错也存快照，保证撤销能退回并解锁。
+      _save();
+      locked = true;
+      final String why;
+      if (index < 0) {
+        why = '那不是迷宫里的格子';
+      } else {
+        final cell = cellAt(index);
+        if (cell == MazeCell.wall) {
+          why = '那是墙，走不进去，不能入队';
+        } else if (cell == MazeCell.monster) {
+          why = '那是怪物，危险，不能入队';
+        } else if (visited.contains(index)) {
+          why = '${labelOf(index)} 已经进过队伍了，不重复入队';
+        } else {
+          why = '它不和勇者所在的 ${labelOf(position)} 相邻，不是勇者现在能看到的格子';
+        }
+      }
+      return MazeResult(
+        MazeOutcome.enqueueWrong,
+        '勇者现在看不到 ${labelOf(index)}：$why —— 先撤销，再点亮蓝框的格子。',
+      );
+    }
+
+    _save();
+    pending.remove(index);
+    queue.add(index);
+    visited.add(index);
+    if (pending.isEmpty) {
+      phase = MazePhase.advance;
+      return MazeResult(
+        MazeOutcome.enqueued,
+        '${index + 1} 号格入队尾。附近已经没有新格子能入队了——'
+        '现在只能让队头 ${head + 1} 号格出队，我走过去。',
+        enqueuedCells: <int>[index],
+      );
+    }
+    return MazeResult(
+      MazeOutcome.enqueued,
+      '${index + 1} 号格入队尾。我现在还能看到 $visibleText 格，继续点它们。',
+      enqueuedCells: <int>[index],
+    );
+  }
+
+  /// 页面在「周围都入队」后自动调用：队头出队，勇者走向那一格。
+  MazeResult advance() {
+    if (locked) {
+      return const MazeResult(MazeOutcome.blocked,
+          '上一步点错了，先点「撤销一步」退回去。');
+    }
+    if (won || phase == MazePhase.done) {
+      return const MazeResult(MazeOutcome.solved, '已经走到出口啦！');
+    }
+    if (phase != MazePhase.advance) {
+      return const MazeResult(MazeOutcome.waiting,
+          '先把勇者能看到的格子都点进队伍，再走向队头。');
+    }
+    if (queue.isEmpty) {
+      // 理论上不会发生：还有没走过的格子时，队伍不会在此时空掉。
+      phase = MazePhase.done;
+      return const MazeResult(MazeOutcome.blocked,
+          '队伍里没有格子了，但还没到出口——点「重置本题」再来一次。');
+    }
+
+    _save();
+    final from = position;
+    final reached = queue.removeAt(0);
+    explored.add(reached);
+    position = reached;
+
+    if (reached == exitIndex) {
+      won = true;
+      phase = MazePhase.done;
+      return MazeResult(
+        MazeOutcome.solved,
+        '我走到出口了！第一次摸到出口，正好是最短安全路线。一共走了 ${explored.length} 格。',
+        fromCell: from,
+        toCell: reached,
+        dequeuedCell: reached,
+      );
+    }
+
+    _refreshPending();
+    if (pending.isEmpty) {
+      // 走到一个四周都已走过的格子：附近无格可入队，只能继续让队头出队走过去。
+      phase = MazePhase.advance;
+      return MazeResult(
+        MazeOutcome.advanced,
+        '我走到 ${reached + 1} 号格，附近还是没有能入队的新格子——'
+        '只能让队头 ${head + 1} 号格接着出队，我继续走过去。',
+        fromCell: from,
+        toCell: reached,
+        dequeuedCell: reached,
+      );
+    }
+    phase = MazePhase.enqueue;
+    return MazeResult(
+      MazeOutcome.advanced,
+      '我走到 ${reached + 1} 号格。我现在能看到 $visibleText 格，点它们入队。',
+      fromCell: from,
+      toCell: reached,
+      dequeuedCell: reached,
+    );
+  }
+
+  /// 撤销一步（入队、自动前进都算一步）。
+  bool undo() {
+    if (_history.isEmpty) return false;
+    final s = _history.removeLast();
+    queue
+      ..clear()
+      ..addAll(s.queue);
+    visited
+      ..clear()
+      ..addAll(s.visited);
+    explored
+      ..clear()
+      ..addAll(s.explored);
+    position = s.position;
+    pending
+      ..clear()
+      ..addAll(s.pending);
+    phase = s.phase;
+    won = s.won;
+    locked = s.locked;
+    return true;
+  }
+}
+
+/// 自检用：按「能看到的格子全入队 → 队头自动出队」一路走完，验证出口可达。
+/// 返回走过的格子数（-1 表示无解）。
+int solveMaze(MazeQuestion q) {
+  final state = MazeState(q);
+  var guard = 0;
+  while (!state.won && guard++ < 500) {
+    if (state.phase == MazePhase.enqueue) {
+      for (final n in List<int>.of(state.pending)) {
+        final r = state.pickCell(n);
+        if (r.isError) return -1;
+      }
+    }
+    if (state.phase == MazePhase.advance) {
+      final r = state.advance();
+      if (r.outcome == MazeOutcome.blocked) return -1;
+    }
+  }
+  return state.won ? state.explored.length : -1;
+}

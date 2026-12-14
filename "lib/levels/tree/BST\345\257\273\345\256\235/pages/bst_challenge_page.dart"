@@ -1,0 +1,317 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../../../../models/level.dart';
+import '../logic/bst_flow.dart';
+import '../widgets/bst_scene.dart';
+import '../../../../theme.dart';
+
+/// 树主题关 2「BST 寻宝」：勇者从根出发，每步选往左还是往右，走到目标数通关。
+/// 走错当场讲因果并锁定、可撤销；通关延迟弹窗。台词画在画布右侧说明框。
+class BstChallengePage extends StatefulWidget {
+  const BstChallengePage({
+    super.key,
+    required this.level,
+    required this.onFinish,
+  });
+
+  final Level level;
+  final VoidCallback onFinish;
+
+  @override
+  State<BstChallengePage> createState() => _BstChallengePageState();
+}
+
+class _BstChallengePageState extends State<BstChallengePage>
+    with SingleTickerProviderStateMixin {
+  int _questionIndex = 0;
+  late BstState _state;
+  String _error = '';
+  String _speech = '';
+
+  late final AnimationController _anim;
+  BstAnimPhase _phase = BstAnimPhase.idle;
+  int _animFrom = -1;
+  int _animTo = -1;
+  BstDirection? _wrongDir;
+  int _animGeneration = 0;
+  Timer? _completeTimer;
+  VoidCallback? _pendingAfterAnim;
+
+  bool get _isAnimating => _anim.isAnimating;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 850),
+    )
+      ..addListener(() {
+        if (mounted) setState(() {});
+      })
+      ..addStatusListener((status) {
+        if (status != AnimationStatus.completed || !mounted) return;
+        final cb = _pendingAfterAnim;
+        _pendingAfterAnim = null;
+        setState(() => _phase = BstAnimPhase.idle);
+        cb?.call();
+      });
+    _loadQuestion(0);
+  }
+
+  @override
+  void dispose() {
+    _completeTimer?.cancel();
+    _anim.dispose();
+    super.dispose();
+  }
+
+  void _loadQuestion(int index) {
+    _animGeneration++;
+    _completeTimer?.cancel();
+    if (_anim.isAnimating) _anim.stop();
+    _anim.reset();
+    _questionIndex = index;
+    _state = BstState(kBstQuestions[index]);
+    _phase = BstAnimPhase.idle;
+    _animFrom = _animTo = -1;
+    _wrongDir = null;
+    _pendingAfterAnim = null;
+    _error = '';
+    _speech = _defaultSpeech();
+  }
+
+  void _resetQuestion() => setState(() => _loadQuestion(_questionIndex));
+
+  /// 当前局面下勇者该说的话（撤销/重置后按局面统一重算）。
+  String _defaultSpeech() {
+    final cur = _state.currentValue;
+    final target = _state.question.target;
+    if (_state.solved) {
+      return '我找到宝物 $target 啦！';
+    }
+    return '我现在站在 $cur。宝物是 $target，$target ${target < cur ? '比 $cur 小，该往左' : '比 $cur 大，该往右'}。'
+        '帮我选个方向吧。';
+  }
+
+  void _sayCorrect(String text) {
+    if (!mounted) return;
+    setState(() {
+      _error = '';
+      _speech = text;
+    });
+  }
+
+  void _sayError(String text) {
+    if (!mounted) return;
+    setState(() => _error = text);
+  }
+
+  void _playWalk(int from, int to, VoidCallback after) {
+    final gen = _animGeneration;
+    _pendingAfterAnim = () {
+      if (!mounted || gen != _animGeneration) return;
+      after();
+    };
+    setState(() {
+      _phase = BstAnimPhase.walking;
+      _animFrom = from;
+      _animTo = to;
+    });
+    _anim
+      ..reset()
+      ..forward();
+  }
+
+  void _onStep(BstDirection dir) {
+    if (_isAnimating) return;
+    final result = _state.step(dir);
+    switch (result.outcome) {
+      case BstOutcome.blocked:
+        _sayError(result.narration);
+        return;
+      case BstOutcome.wrong:
+        setState(() => _wrongDir = dir);
+        _sayError(result.narration);
+        return;
+      case BstOutcome.moved:
+      case BstOutcome.solved:
+        setState(() {
+          _wrongDir = null;
+          _error = '';
+        });
+        _playWalk(result.fromValue, result.toValue, () {
+          _sayCorrect(result.narration);
+          if (_state.solved) _checkEnd();
+        });
+        return;
+      case BstOutcome.undone:
+        _sayCorrect(result.narration);
+        return;
+    }
+  }
+
+  void _onUndo() {
+    if (_isAnimating) return;
+    final result = _state.undo();
+    setState(() {
+      _wrongDir = null;
+      _error = '';
+      _speech = _defaultSpeech();
+    });
+    _checkEnd();
+  }
+
+  void _checkEnd() {
+    if (!_state.solved) return;
+    _completeTimer?.cancel();
+    final gen = _animGeneration;
+    _completeTimer = Timer(const Duration(milliseconds: 1000), () {
+      if (mounted && gen == _animGeneration) _showPassDialog();
+    });
+  }
+
+  void _showPassDialog() {
+    final q = kBstQuestions[_questionIndex];
+    final isLast = _questionIndex == kBstQuestions.length - 1;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('找到宝物！'),
+        content: Text(
+          '路径 ${q.path.join(' → ')}\n${q.tip}',
+          style: const TextStyle(
+            fontFamily: kFontFamily,
+            fontSize: 14,
+            height: 1.6,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              if (isLast) {
+                widget.onFinish();
+              } else {
+                setState(() => _loadQuestion(_questionIndex + 1));
+              }
+            },
+            child: Text(isLast ? '返回地图' : '下一题 →'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _errorBox(String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFE9E4),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFD9603B), width: 1.5),
+      ),
+      child: Text(
+        '✗ $text',
+        style: const TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: 14,
+          height: 1.5,
+          fontWeight: FontWeight.w500,
+          color: Color(0xFFB53514),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = kBstQuestions[_questionIndex];
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.level.name)),
+      body: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_error.isNotEmpty) _errorBox(_error),
+            if (_error.isNotEmpty) const SizedBox(height: 6),
+            Text(
+              '第 ${_questionIndex + 1}/${kBstQuestions.length} 题 · ${q.title} · '
+              '宝物 ${q.target} · 已走 ${_state.pathValues.length - 1} 步',
+              style: const TextStyle(
+                fontFamily: kFontFamily,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: Color(0xFF444441),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFD6CBB6)),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: FittedBox(
+                  fit: BoxFit.contain,
+                  child: BstScene(
+                    state: _state,
+                    phase: _phase,
+                    progress: _anim.value,
+                    animFromValue: _animFrom,
+                    animToValue: _animTo,
+                    wrongDir: _wrongDir,
+                    speechText: _speech,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _isAnimating || _state.locked || _state.solved
+                        ? null
+                        : () => _onStep(BstDirection.left),
+                    icon: const Icon(Icons.arrow_back),
+                    label: const Text('往左走'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _isAnimating || _state.locked || _state.solved
+                        ? null
+                        : () => _onStep(BstDirection.right),
+                    icon: const Icon(Icons.arrow_forward),
+                    label: const Text('往右走'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton(
+                  onPressed: _isAnimating || !_state.canUndo ? null : _onUndo,
+                  child: const Text('撤销'),
+                ),
+              ],
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _resetQuestion,
+                child: const Text('重置本题'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

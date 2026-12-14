@@ -1,0 +1,704 @@
+import 'package:flutter/material.dart';
+
+import '../logic/maze_flow.dart';
+import '../../../../theme.dart';
+
+/// 画面阶段（只管怎么画，判定全在 flow）。
+enum MazeAnimPhase { idle, dequeuing, walking, enqueuing }
+
+/// 迷宫探路的画布：左边迷宫网格 + 角色，右边「待探索队列」竖条，底部已探索顺序。
+/// 玩家点迷宫格子，由页面通过 [onCellTap] 交给 flow 判定。
+class MazeScene extends StatelessWidget {
+  const MazeScene({
+    super.key,
+    required this.state,
+    required this.onCellTap,
+    this.phase = MazeAnimPhase.idle,
+    this.progress = 1,
+    this.animFromCell = -1,
+    this.animToCell = -1,
+    this.animEnqueuedCell = -1,
+    this.animDequeuedCell = -1,
+    this.speechText = '',
+  });
+
+  final MazeState state;
+  final ValueChanged<int> onCellTap;
+  final MazeAnimPhase phase;
+  final double progress;
+  final int animFromCell;
+  final int animToCell;
+  final int animEnqueuedCell;
+
+  /// 出队动画：正在从队头飞出的格子编号（-1 表示没有）。
+  final int animDequeuedCell;
+
+  /// 「勇者」当前说的话，画在右侧空白区的漫画气泡里（不遮挡迷宫和队列）。
+  final String speechText;
+
+  static const double canvasW = 840;
+  static const double canvasH = 404;
+
+  // 迷宫区（左）
+  static const double mazeX = 24;
+  static const double mazeY = 52;
+  static const double cellSize = 52;
+  static const double cellGap = 4;
+
+  // 队列区（右）：像栈一样固定槽位，画出整条轮廓；没数据的槽画虚线。
+  static const double qX = 392;
+  static const double qY = 66;
+  static const double qCardW = 92;
+  static const int qSlots = 5; // 固定 5 个槽位（题目队列峰值不超过 5）
+  static const double qSlotH = 40; // 每个槽位高度
+  static const double qSlotGap = 6; // 槽位间隔
+
+  // 「勇者」的语言框（右侧空白区，不遮挡迷宫/队列）
+  static const double bubbleX = 500;
+  static const double bubbleY = 58;
+  static const double bubbleW = 322;
+
+  /// 第 index 格在迷宫里的矩形。
+  static Rect cellRect(int index, MazeState state) {
+    final r = index ~/ state.cols;
+    final c = index % state.cols;
+    return Rect.fromLTWH(
+      mazeX + c * (cellSize + cellGap),
+      mazeY + r * (cellSize + cellGap),
+      cellSize,
+      cellSize,
+    );
+  }
+
+  /// 把画布内的坐标转成格子编号；点在迷宫外返回 -1。
+  static int cellAt(Offset pos, MazeState state) {
+    for (var i = 0; i < state.cellCount; i++) {
+      if (cellRect(i, state).contains(pos)) return i;
+    }
+    return -1;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: canvasW,
+      height: canvasH,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (d) {
+          final index = cellAt(d.localPosition, state);
+          if (index >= 0) onCellTap(index);
+        },
+        child: CustomPaint(
+          painter: _MazePainter(
+            state: state,
+            phase: phase,
+            progress: progress,
+            animFromCell: animFromCell,
+            animToCell: animToCell,
+            animEnqueuedCell: animEnqueuedCell,
+            animDequeuedCell: animDequeuedCell,
+            speechText: speechText,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MazePainter extends CustomPainter {
+  const _MazePainter({
+    required this.state,
+    required this.phase,
+    required this.progress,
+    required this.animFromCell,
+    required this.animToCell,
+    required this.animEnqueuedCell,
+    required this.animDequeuedCell,
+    required this.speechText,
+  });
+
+  final MazeState state;
+  final MazeAnimPhase phase;
+  final double progress;
+  final int animFromCell;
+  final int animToCell;
+  final int animEnqueuedCell;
+  final int animDequeuedCell;
+  final String speechText;
+
+  static const Color _wallCol = Color(0xFFA79E8D);
+  static const Color _textCol = Color(0xFF3B3A36);
+  static const Color _labelCol = Color(0xFF8C8172);
+  static const Color _queueCol = Color(0xFF0F766E);
+  static const Color _hiCol = Color(0xFF4A90D9);
+  static const Color _greenCol = Color(0xFF7FA35A);
+  static const Color _redCol = Color(0xFFC0392B);
+  static const Color _monsterBg = Color(0xFFF6D9D2);
+  static const Color _heroCol = Color(0xFFE08A3C);
+  static const Color _exitBg = Color(0xFFFFE7B8);
+  static const Color _queuedCol = Color(0xFFD8D2C4); // 已入队、还没出队的格子：灰
+  static const Color _bubbleFill = Color(0xFFFFF6DA);
+  static const Color _bubbleBorder = Color(0xFFD8923F);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    _drawSectionTitles(canvas);
+    _drawMaze(canvas);
+    _drawExplored(canvas);
+    _drawQueue(canvas);
+
+    if (phase == MazeAnimPhase.dequeuing) _animateDequeue(canvas);
+    if (phase == MazeAnimPhase.walking) _animateWalk(canvas);
+    if (phase == MazeAnimPhase.enqueuing) _animateEnqueue(canvas);
+
+    // 「角色」与提示文字最后画，保证不被格子或外框盖住。
+    _drawHero(canvas);
+    _drawFootNote(canvas);
+    // 「勇者」的语言框画在右侧空白区，不遮挡迷宫、队列和脚注。
+    _drawSpeechBubble(canvas);
+  }
+
+  /// 右侧空白区的漫画语言框：橙色「勇者」头像 + 台词。台词可能两行，
+  /// 高度随文本自适应；位置固定在队列右侧，不会盖住任何教学元素。
+  void _drawSpeechBubble(Canvas canvas) {
+    if (speechText.trim().isEmpty) return;
+    final tp = TextPainter(
+      text: TextSpan(
+        text: speechText,
+        style: TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: 13,
+          height: 1.45,
+          fontWeight: FontWeight.w500,
+          color: const Color(0xFF4A3F2E),
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: MazeScene.bubbleW - 60);
+
+    const avatarR = 12.0;
+    final contentH = tp.height > avatarR * 2 ? tp.height : avatarR * 2;
+    final rectH = contentH + 24.0;
+    final rect = Rect.fromLTWH(
+      MazeScene.bubbleX, MazeScene.bubbleY, MazeScene.bubbleW, rectH);
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(12));
+    canvas.drawRRect(rrect, Paint()..color = _bubbleFill);
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = _bubbleBorder
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8,
+    );
+
+    // 「勇者」的头像：橙色圆点 + 白字「勇」，和迷宫里的小人一致。
+    final avatarC = Offset(MazeScene.bubbleX + 14 + avatarR,
+        MazeScene.bubbleY + 12 + avatarR);
+    canvas.drawCircle(avatarC, avatarR, Paint()..color = _heroCol);
+    _drawText(canvas, '勇', avatarC,
+        fontSize: 11, color: Colors.white, bold: true, center: true);
+
+    // 台词从头像右侧起排。
+    tp.paint(canvas,
+        Offset(MazeScene.bubbleX + 14 + avatarR * 2 + 8, MazeScene.bubbleY + 12));
+  }
+
+  void _drawSectionTitles(Canvas canvas) {
+    _drawText(canvas, '迷宫（点格子操作）',
+        const Offset(MazeScene.mazeX, 16),
+        fontSize: 15, color: _textCol, bold: true);
+    _drawText(canvas, '待探索队列（队头在上，队尾在下）',
+        const Offset(MazeScene.qX, 16),
+        fontSize: 14, color: _queueCol, bold: true);
+  }
+
+  void _drawMaze(Canvas canvas) {
+    for (var i = 0; i < state.cellCount; i++) {
+      final rect = MazeScene.cellRect(i, state);
+      final cell = state.cellAt(i);
+      final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(7));
+
+      Color fill;
+      if (state.queue.contains(i)) {
+        // 已入队、还没出队：灰色，表示「在队伍里排队等着」。
+        fill = _queuedCol;
+      } else {
+        switch (cell) {
+          case MazeCell.wall:
+            fill = _wallCol;
+            break;
+          case MazeCell.monster:
+            fill = _monsterBg;
+            break;
+          case MazeCell.start:
+            fill = const Color(0xFFE4F0D6);
+            break;
+          case MazeCell.exit:
+            fill = _exitBg;
+            break;
+          case MazeCell.floor:
+            fill = state.explored.contains(i)
+                ? const Color(0xFFF0F4EA)
+                : Colors.white;
+            break;
+        }
+      }
+      canvas.drawRRect(rrect, Paint()..color = fill);
+
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = const Color(0xFFD6CBB6)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1,
+      );
+
+      // 「勇者」现在能看到的格子：亮蓝虚线框，点它们入队。
+      if (state.phase == MazePhase.enqueue && state.pending.contains(i)) {
+        canvas.drawRRect(
+          rrect,
+          Paint()
+            ..color = const Color(0xFFE3F0FC)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3,
+        );
+        _drawDashedRRect(canvas, rect.deflate(3), _hiCol, 2);
+      }
+
+      _drawCellContent(canvas, i, cell, rect);
+    }
+  }
+
+  void _drawCellContent(Canvas canvas, int index, MazeCell cell, Rect rect) {
+    final numLabel = '${index + 1}';
+    final numberPos = Offset(rect.left + 6, rect.top + 3);
+
+    switch (cell) {
+      case MazeCell.wall:
+        _drawText(canvas, '#', rect.center,
+            fontSize: 22, color: Colors.white, bold: true, center: true);
+        break;
+      case MazeCell.monster:
+        _drawText(canvas, '危', rect.center,
+            fontSize: 22, color: _redCol, bold: true, center: true);
+        _drawText(canvas, numLabel, numberPos, fontSize: 10, color: _redCol);
+        break;
+      case MazeCell.start:
+        _drawText(canvas, '起', rect.center,
+            fontSize: 20, color: _greenCol, bold: true, center: true);
+        _drawText(canvas, numLabel, numberPos, fontSize: 10, color: _greenCol);
+        break;
+      case MazeCell.exit:
+        _drawText(canvas, '出', rect.center,
+            fontSize: 20, color: const Color(0xFFB57A16), bold: true,
+            center: true);
+        _drawText(canvas, numLabel, numberPos,
+            fontSize: 10, color: const Color(0xFFB57A16));
+        break;
+      case MazeCell.floor:
+        final walked = state.explored.indexOf(index);
+        if (walked >= 0) {
+          _drawText(canvas, '${walked + 1}', rect.center,
+              fontSize: 18, color: _greenCol, bold: true, center: true);
+        }
+        _drawText(canvas, numLabel, numberPos, fontSize: 10, color: _labelCol);
+        break;
+    }
+  }
+
+  /// 底部：已探索顺序（角色走过的格子编号）。
+  void _drawExplored(Canvas canvas) {
+    final y = MazeScene.mazeY +
+        state.rows * (MazeScene.cellSize + MazeScene.cellGap) +
+        14;
+    _drawText(canvas, '已探索（角色走过的顺序）',
+        const Offset(MazeScene.mazeX, 0) + Offset(0, y),
+        fontSize: 12, color: _labelCol, bold: true);
+    var x = MazeScene.mazeX;
+    final boxY = y + 18;
+    for (var i = 0; i < state.explored.length; i++) {
+      final rect = Rect.fromLTWH(x, boxY, 26, 26);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(5)),
+        Paint()..color = const Color(0xFFE4F0D6),
+      );
+      _drawText(canvas, '${state.explored[i] + 1}', rect.center,
+          fontSize: 12, color: _greenCol, bold: true, center: true);
+      x += 30;
+    }
+    if (state.explored.isEmpty) {
+      _drawText(canvas, '还没开始', Offset(x, boxY + 7),
+          fontSize: 12, color: _labelCol);
+    }
+  }
+
+  /// 第 slot 个槽位的矩形（队头在上、队尾在下，位置固定不随数据变动）。
+  static Rect slotRect(int slot) => Rect.fromLTWH(
+        MazeScene.qX,
+        MazeScene.qY + slot * (MazeScene.qSlotH + MazeScene.qSlotGap),
+        MazeScene.qCardW,
+        MazeScene.qSlotH,
+      );
+
+  /// 右侧竖条队列：像栈一样画出整条固定轮廓 + 固定槽位。
+  /// 有数据的槽画实线卡片，没数据的槽先画虚线占位，表示「还没排进来」。
+  void _drawQueue(Canvas canvas) {
+    final n = state.queue.length;
+
+    // ① 整条队列的轮廓（贯穿所有槽位的大框），淡底 + 暖棕描边。
+    final outline = Rect.fromLTWH(
+      MazeScene.qX - 8,
+      MazeScene.qY - 8,
+      MazeScene.qCardW + 16,
+      MazeScene.qSlots * (MazeScene.qSlotH + MazeScene.qSlotGap) -
+          MazeScene.qSlotGap +
+          16,
+    );
+    final outer = RRect.fromRectAndRadius(outline, const Radius.circular(12));
+    canvas.drawRRect(outer, Paint()..color = const Color(0xFFFBF9F4));
+    canvas.drawRRect(
+      outer,
+      Paint()
+        ..color = const Color(0xFFD6CBB6)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+
+    // ② 逐个槽位：有数据画实线卡，空位画虚线占位。
+    for (var i = 0; i < MazeScene.qSlots; i++) {
+      final rect = slotRect(i);
+      final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(6));
+      if (i >= n) {
+        // 空槽：虚线占位，中心一行淡字提示还没数据。
+        _drawDashedRRect(canvas, rect.deflate(1), const Color(0xFFCFC5B2), 1.2);
+        if (i == n) {
+          _drawText(canvas, '待入队', rect.center,
+              fontSize: 11, color: const Color(0xFFB8AE9C), center: true);
+        }
+        continue;
+      }
+
+      final isHead = i == 0;
+      final isTail = i == n - 1;
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = isHead
+              ? const Color(0xFFE3F0FC)
+              : (isTail ? const Color(0xFFE6F3EF) : Colors.white),
+      );
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = isHead ? _hiCol : const Color(0xFFD6CBB6)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isHead ? 2.5 : 1,
+      );
+      _drawText(canvas, '${state.queue[i] + 1}',
+          Offset(MazeScene.qX + 22, rect.center.dy),
+          fontSize: 15, color: isHead ? _hiCol : _queueCol, bold: true,
+          center: true);
+      if (isHead) {
+        _drawText(canvas, '队头',
+            Offset(MazeScene.qX + 62, rect.center.dy),
+            fontSize: 13, color: _hiCol, bold: true, center: true);
+      } else if (isTail) {
+        _drawText(canvas, '队尾',
+            Offset(MazeScene.qX + 62, rect.center.dy),
+            fontSize: 13, color: _queueCol, bold: true, center: true);
+      }
+    }
+
+    // ③ 队头出队的提示箭头。放在队列轮廓左侧的空白带（迷宫最右约 300，
+    //    队列轮廓左缘 384），避开右侧漫画气泡，不会被遮住；箭头指向左边迷宫，
+    //    表示队头出队后勇者要走向那一格。
+    if (n > 1) {
+      final headRect = slotRect(0);
+      _drawText(canvas, '← 出队', Offset(MazeScene.qX - 48, headRect.center.dy),
+          fontSize: 11, color: _hiCol, bold: true, center: true);
+    }
+  }
+
+  /// 出队动画三段：①队头卡从队头槽飞向目标格 ②带尖角的气泡指向该格说「勇者去X格」
+  /// ③卡片淡出消失。之后由 walking 阶段接手，勇者才走过去。
+  void _animateDequeue(Canvas canvas) {
+    if (animDequeuedCell < 0 || animToCell < 0) return;
+    final from = slotRect(0).center; // 队头槽位中心
+    final to = MazeScene.cellRect(animToCell, state).center; // 目标格中心
+    final t = progress.clamp(0.0, 1.0);
+    const flyEnd = 0.55;
+    const fadeStart = 0.86;
+
+    Offset pos;
+    if (t < flyEnd) {
+      final k = Curves.easeOut.transform(t / flyEnd);
+      pos = Offset(from.dx + (to.dx - from.dx) * k, from.dy + (to.dy - from.dy) * k);
+    } else {
+      pos = to;
+    }
+    double op = 1.0;
+    if (t > fadeStart) {
+      op = 1.0 - ((t - fadeStart) / (1.0 - fadeStart)).clamp(0.0, 1.0);
+    }
+
+    // 飞出的卡片：淡青底 + 蓝框 + 编号。
+    final rect = Rect.fromCenter(center: pos, width: 42, height: 30);
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(6));
+    canvas.drawRRect(rrect, Paint()..color = const Color(0xFFE3F0FC).withValues(alpha: op));
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = _hiCol.withValues(alpha: op)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+    _drawText(canvas, '${animDequeuedCell + 1}', rect.center,
+        fontSize: 14, color: _hiCol.withValues(alpha: op), bold: true, center: true);
+
+    // 到达后：指向气泡「勇者去X格」，尖角指向出队的目标格。
+    if (t >= flyEnd) {
+      // 传 0 基索引：气泡内部会统一 +1 转成 1 基编号显示（与飞出卡片一致）。
+      _drawPointingBubble(canvas, to, animDequeuedCell, opacity: op);
+    }
+  }
+
+  /// 精致的漫画气泡：柔和阴影 + 大圆角 + 「勇」头像 + 分色文字
+  /// （「勇者去」深棕、格子编号蓝色加粗、「格」深棕）+ 指向目标格的尖角。
+  void _drawPointingBubble(Canvas canvas, Offset point, int cellNo,
+      {double opacity = 1.0}) {
+    const bodySize = 13.0;
+    final leadStyle = TextStyle(
+      fontFamily: kFontFamily,
+      fontSize: bodySize,
+      fontWeight: FontWeight.w500,
+      color: Color(0xFF4A3F2E).withValues(alpha: opacity),
+    );
+    final noStyle = TextStyle(
+      fontFamily: kFontFamily,
+      fontSize: bodySize + 3,
+      fontWeight: FontWeight.w500,
+      color: _hiCol.withValues(alpha: opacity),
+    );
+    final leadTp = TextPainter(text: TextSpan(text: '勇者去', style: leadStyle),
+        textDirection: TextDirection.ltr)
+      ..layout();
+    final noTp = TextPainter(text: TextSpan(text: '${cellNo + 1}', style: noStyle),
+        textDirection: TextDirection.ltr)
+      ..layout();
+    final tailTp = TextPainter(text: TextSpan(text: '格', style: leadStyle),
+        textDirection: TextDirection.ltr)
+      ..layout();
+
+    const avatarR = 11.0;
+    const gap = 8.0;
+    const padX = 13.0;
+    final textW = leadTp.width + gap * 0.5 + noTp.width + tailTp.width;
+    final h = avatarR * 2 + 20;
+    final w = padX * 2 + avatarR * 2 + gap + textW;
+    final above = point.dy - h - 18 > 44;
+    final cx = point.dx.clamp(w / 2 + 4, MazeScene.canvasW - w / 2 - 4);
+    final cy = above ? point.dy - h / 2 - 18 : point.dy + h / 2 + 18;
+    final rect = Rect.fromCenter(center: Offset(cx, cy), width: w, height: h);
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(14));
+
+    // 柔和投影：先画一层偏移的淡影。
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect.shift(const Offset(0, 3)), const Radius.circular(14)),
+      Paint()..color = const Color(0x22000000).withValues(alpha: opacity),
+    );
+
+    // 尖角：底边埋进气泡里，只露出指向目标点的三角。
+    final tailBaseY = above ? rect.bottom - 4 : rect.top + 4;
+    final tip = above
+        ? Offset(point.dx, point.dy - 14)
+        : Offset(point.dx, point.dy + 14);
+    final path = Path()
+      ..moveTo(cx - 10, tailBaseY)
+      ..lineTo(cx + 10, tailBaseY)
+      ..lineTo(tip.dx, tip.dy)
+      ..close();
+    canvas.drawPath(path, Paint()..color = _bubbleFill.withValues(alpha: opacity));
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = _bubbleBorder.withValues(alpha: opacity)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6,
+    );
+
+    // 气泡主体：米黄底 + 双层描边（外深内浅），更有手绘漫画感。
+    canvas.drawRRect(rrect, Paint()..color = _bubbleFill.withValues(alpha: opacity));
+    canvas.drawRRect(
+      rrect.deflate(1.2),
+      Paint()
+        ..color = const Color(0xFFFFFFFF).withValues(alpha: 0.7 * opacity)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
+    );
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = _bubbleBorder.withValues(alpha: opacity)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+
+    // 「勇」头像：橙色圆点 + 白字，和迷宫里的小人、右侧语言框一致。
+    final avatarC = Offset(rect.left + padX + avatarR, cy);
+    canvas.drawCircle(avatarC, avatarR, Paint()..color = _heroCol.withValues(alpha: opacity));
+    canvas.drawCircle(
+      avatarC,
+      avatarR,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.9 * opacity)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+    _drawText(canvas, '勇', avatarC,
+        fontSize: 11, color: Colors.white.withValues(alpha: opacity), bold: true,
+        center: true);
+
+    // 文字从头像右侧起排：勇者去 · 编号 · 格。
+    var tx = avatarC.dx + avatarR + gap;
+    final textY = cy;
+    leadTp.paint(canvas, Offset(tx, textY - leadTp.height / 2));
+    tx += leadTp.width + gap * 0.5;
+    noTp.paint(canvas, Offset(tx, textY - noTp.height / 2));
+    tx += noTp.width;
+    tailTp.paint(canvas, Offset(tx, textY - tailTp.height / 2));
+  }
+
+  /// 走路动画：角色从旧格平滑移到新出队格。
+  void _animateWalk(Canvas canvas) {
+    if (animFromCell < 0 || animToCell < 0) return;
+    final from = MazeScene.cellRect(animFromCell, state).center;
+    final to = MazeScene.cellRect(animToCell, state).center;
+    final t = Curves.easeInOutCubic.transform(progress.clamp(0.0, 1.0));
+    _drawHeroDot(canvas,
+        Offset(from.dx + (to.dx - from.dx) * t, from.dy + (to.dy - from.dy) * t));
+  }
+
+  /// 入队动画：一张卡从迷宫格飞到它入队后的固定槽位（队尾那一格）。
+  void _animateEnqueue(Canvas canvas) {
+    if (animEnqueuedCell < 0) return;
+    final from = MazeScene.cellRect(animEnqueuedCell, state).center;
+    final slot = state.queue.indexOf(animEnqueuedCell);
+    final dest = slotRect(slot < 0 ? state.queue.length : slot);
+    final to = dest.center;
+    final t = Curves.easeInOutCubic.transform(progress.clamp(0.0, 1.0));
+    final pos = Offset(from.dx + (to.dx - from.dx) * t,
+        from.dy + (to.dy - from.dy) * t);
+    final rect = Rect.fromCenter(center: pos, width: 40, height: 28);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(6)),
+      Paint()..color = const Color(0xFFE6F3EF),
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(6)),
+      Paint()
+        ..color = _queueCol
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+    _drawText(canvas, '${animEnqueuedCell + 1}', rect.center,
+        fontSize: 13, color: _queueCol, bold: true, center: true);
+  }
+
+  /// 角色站位。走路动画由 [_animateWalk] 画移动点；出队动画期间勇者还在原格等待。
+  void _drawHero(Canvas canvas) {
+    if (phase == MazeAnimPhase.walking) return;
+    if (phase == MazeAnimPhase.dequeuing && animFromCell >= 0) {
+      _drawHeroDot(canvas, MazeScene.cellRect(animFromCell, state).center);
+      return;
+    }
+    if (state.position < 0) return;
+    _drawHeroDot(canvas, MazeScene.cellRect(state.position, state).center);
+  }
+
+  void _drawHeroDot(Canvas canvas, Offset center) {
+    canvas.drawCircle(center, 15, Paint()..color = _heroCol);
+    canvas.drawCircle(
+      center,
+      15,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+    _drawText(canvas, '勇', center,
+        fontSize: 12, color: Colors.white, bold: true, center: true);
+  }
+
+  void _drawFootNote(Canvas canvas) {
+    String text;
+    Color col;
+    if (state.won) {
+      text = '✓ 勇者走到出口了，最短路线！';
+      col = _greenCol;
+    } else if (state.phase == MazePhase.enqueue) {
+      text = '点蓝框格子：把勇者能看到的格子放进队尾';
+      col = _hiCol;
+    } else {
+      text = '附近没格子可入队了，勇者正走向队头…';
+      col = _queueCol;
+    }
+    _drawText(canvas, text, const Offset(MazeScene.qX, 330),
+        fontSize: 11, color: col, bold: true);
+    _drawText(canvas, '墙 # 与怪物 X 不入队 · 走过的格子不重复入队',
+        const Offset(MazeScene.qX, 352),
+        fontSize: 11, color: _labelCol);
+  }
+
+  void _drawDashedRRect(Canvas canvas, Rect rect, Color color, double width) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = width
+      ..style = PaintingStyle.stroke;
+    void dash(Offset a, Offset b) {
+      final total = (b - a).distance;
+      if (total <= 0) return;
+      final dir = (b - a) / total;
+      double d = 0;
+      while (d < total) {
+        final end = d + 4 > total ? total : d + 4;
+        canvas.drawLine(a + dir * d, a + dir * end, paint);
+        d += 8;
+      }
+    }
+
+    dash(Offset(rect.left + 6, rect.top), Offset(rect.right - 6, rect.top));
+    dash(Offset(rect.right, rect.top + 6),
+        Offset(rect.right, rect.bottom - 6));
+    dash(Offset(rect.left + 6, rect.bottom),
+        Offset(rect.right - 6, rect.bottom));
+    dash(Offset(rect.left, rect.top + 6),
+        Offset(rect.left, rect.bottom - 6));
+  }
+
+  void _drawText(Canvas canvas, String text, Offset pos,
+      {double fontSize = 13,
+      Color color = _textCol,
+      bool bold = false,
+      bool center = false}) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w500,
+          color: color,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final origin = center
+        ? Offset(pos.dx - tp.width / 2, pos.dy - tp.height / 2)
+        : pos;
+    tp.paint(canvas, origin);
+  }
+
+  @override
+  bool shouldRepaint(covariant _MazePainter oldDelegate) => true;
+}

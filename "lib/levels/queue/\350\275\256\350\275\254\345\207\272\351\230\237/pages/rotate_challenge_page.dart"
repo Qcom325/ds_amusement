@@ -1,0 +1,296 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../../../../models/level.dart';
+import '../logic/rotate_flow.dart';
+import '../widgets/rotate_scene.dart';
+import '../../../../theme.dart';
+
+/// 队列主题关 1「轮转出队」：队列只能队头出、队尾入，玩家每步选「出队」或
+/// 「出队再入队」，凑出目标序列。每一步都先想再按，做错当场讲因果、可撤销。
+class RotateChallengePage extends StatefulWidget {
+  const RotateChallengePage({
+    super.key,
+    required this.level,
+    required this.onFinish,
+  });
+
+  final Level level;
+  final VoidCallback onFinish;
+
+  @override
+  State<RotateChallengePage> createState() => _RotateChallengePageState();
+}
+
+class _RotateChallengePageState extends State<RotateChallengePage>
+    with SingleTickerProviderStateMixin {
+  int _questionIndex = 0;
+  late RotateState _state;
+  String _narration = '';
+  bool _narrationError = false;
+
+  late final AnimationController _anim;
+  RotateAnimPhase _phase = RotateAnimPhase.idle;
+  int _animGeneration = 0;
+  Timer? _completeTimer;
+  VoidCallback? _pendingAfterAnim;
+
+  bool get _isAnimating => _anim.isAnimating;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1000),
+    )
+      ..addListener(() {
+        if (mounted) setState(() {});
+      })
+      ..addStatusListener((status) {
+        if (status != AnimationStatus.completed || !mounted) return;
+        final cb = _pendingAfterAnim;
+        _pendingAfterAnim = null;
+        setState(() => _phase = RotateAnimPhase.idle);
+        cb?.call();
+      });
+    _loadQuestion(0);
+  }
+
+  @override
+  void dispose() {
+    _completeTimer?.cancel();
+    _anim.dispose();
+    super.dispose();
+  }
+
+  void _loadQuestion(int index) {
+    _animGeneration++;
+    _completeTimer?.cancel();
+    if (_anim.isAnimating) _anim.stop();
+    _anim.reset();
+    _questionIndex = index;
+    _state = RotateState(kRotateQuestions[index]);
+    _phase = RotateAnimPhase.idle;
+    _pendingAfterAnim = null;
+    _narrationError = false;
+    _narration = _introText(index);
+  }
+
+  void _resetQuestion() => setState(() => _loadQuestion(_questionIndex));
+
+  String _introText(int index) {
+    final q = kRotateQuestions[index];
+    return '第 ${index + 1} 题 · ${q.title}\n'
+        '队列里已经排好 1 到 ${q.count}，队头在最左边。'
+        '每一步只能选「出队」（拿走队头，放进下方序列）或'
+        '「出队再入队」（队头先出队拿在手上，再从队尾重新入队，'
+        '等于把第一张排到最后）。\n'
+        '目标：让出来的顺序变成 ${q.target.join(' → ')}。'
+        '先想好这一步该出队还是该出队再入队，再按按钮。';
+  }
+
+  /// 统一旁白入口，错误态用红底醒目样式。
+  void _say(String text, {bool error = false}) {
+    if (!mounted) return;
+    setState(() {
+      _narration = text;
+      _narrationError = error;
+    });
+  }
+
+  /// 每步先逼一次预测：这一格要谁、队头是谁，该怎么动。
+  void _askPrediction() {
+    if (_state.solved) return;
+    _say('这一格要 ${_state.want}，队头却是 ${_state.head}——'
+        '你现在该「出队」还是「出队再入队」？先想好再按。');
+  }
+
+  void _play(RotateAnimPhase phase, VoidCallback after) {
+    final gen = _animGeneration;
+    _pendingAfterAnim = () {
+      if (!mounted || gen != _animGeneration) return;
+      after();
+    };
+    setState(() => _phase = phase);
+    _anim
+      ..reset()
+      ..forward();
+  }
+
+  void _onDequeue() {
+    if (_isAnimating) return;
+    final result = _state.dequeue();
+    final isErr = result.outcome == RotateOutcome.poppedBad ||
+        result.outcome == RotateOutcome.blocked ||
+        result.outcome == RotateOutcome.empty;
+    _say(result.narration, error: isErr);
+    if (isErr) return;
+    _play(RotateAnimPhase.dequeuing, () {
+      _checkEnd();
+      if (!_state.solved && !_state.locked) _askPrediction();
+    });
+  }
+
+  void _onRequeue() {
+    if (_isAnimating) return;
+    final result = _state.requeue();
+    final isErr = result.outcome == RotateOutcome.invalidRequeue ||
+        result.outcome == RotateOutcome.blocked;
+    _say(result.narration, error: isErr);
+    if (isErr) return;
+    _play(RotateAnimPhase.requeueing, () {
+      _say('队头现在是 ${_state.head}，这一格要 ${_state.want}。'
+          '再想想：直接出队，还是再做一次「出队再入队」？');
+    });
+  }
+
+  void _onUndo() {
+    if (_isAnimating) return;
+    if (!_state.undo()) return;
+    _completeTimer?.cancel();
+    _say('退回上一步了。这一格要 ${_state.want}，队头是 ${_state.head}——'
+        '重新想想要不要再做一次「出队再入队」。');
+  }
+
+  /// 过关先停一下让玩家看清最终序列，再弹窗。
+  void _checkEnd() {
+    if (!_state.solved) return;
+    _completeTimer?.cancel();
+    final gen = _animGeneration;
+    _completeTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted && gen == _animGeneration) _showPassDialog();
+    });
+  }
+
+  void _showPassDialog() {
+    final q = kRotateQuestions[_questionIndex];
+    final isLast = _questionIndex == kRotateQuestions.length - 1;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('过关！'),
+        content: Text(
+          '出队顺序 ${q.target.join(' → ')} 凑出来了。\n${q.tip}',
+          style: const TextStyle(
+            fontFamily: kFontFamily,
+              fontSize: 14, height: 1.6, fontWeight: FontWeight.w500),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              if (isLast) {
+                widget.onFinish();
+              } else {
+                setState(() => _loadQuestion(_questionIndex + 1));
+              }
+            },
+            child: Text(isLast ? '返回地图' : '下一题 →'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _narrationBox(String text, {required bool error}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      decoration: BoxDecoration(
+        color: error ? const Color(0xFFFFE9E4) : const Color(0xFFF1EFE8),
+        borderRadius: BorderRadius.circular(8),
+        border: error
+            ? Border.all(color: const Color(0xFFD9603B), width: 1.5)
+            : null,
+      ),
+      child: Text(
+        (error ? '✗ 再想想：' : '') + text,
+        style: TextStyle(
+          fontFamily: kFontFamily,
+            fontSize: error ? 15 : 14,
+            height: 1.55,
+            fontWeight: FontWeight.w500,
+            color: error ? const Color(0xFFB53514) : const Color(0xFF4A4034)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = kRotateQuestions[_questionIndex];
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.level.name)),
+      body: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _narrationBox(_narration, error: _narrationError),
+            const SizedBox(height: 6),
+            Text(
+              '第 ${_questionIndex + 1}/${kRotateQuestions.length} 题 · '
+              '目标：${q.target.join(' → ')}',
+              style: const TextStyle(
+                fontFamily: kFontFamily,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF444441)),
+            ),
+            const SizedBox(height: 6),
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFD6CBB6)),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: FittedBox(
+                  fit: BoxFit.contain,
+                  child: RotateScene(
+                    state: _state,
+                    phase: _phase,
+                    progress: _anim.value,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: _isAnimating ? null : _onDequeue,
+                    child: const Text('出队 →'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: _isAnimating ? null : _onRequeue,
+                    child: const Text('出队再重新入队 →'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton(
+                  onPressed: _isAnimating || !_state.canUndo ? null : _onUndo,
+                  child: const Text('撤销'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _resetQuestion,
+                child: const Text('重置本题'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

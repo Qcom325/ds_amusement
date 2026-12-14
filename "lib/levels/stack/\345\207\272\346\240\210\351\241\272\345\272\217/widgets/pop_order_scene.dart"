@@ -1,0 +1,337 @@
+import 'package:flutter/material.dart';
+
+import '../logic/pop_order_flow.dart';
+import '../../../../theme.dart';
+
+/// 「出栈顺序」的画面阶段（只管怎么画，判定全在 flow）。
+enum PopOrderAnimPhase { idle, pushing, popping }
+
+/// 画布：三个区同时在场——左边待入栈、中间栈、右边目标出栈序列。
+///
+/// 位置全部由常量/纯函数算出，绘制与点击命中共用同一套 rect。
+/// 页面每帧把 [phase]/[progress] 传进来，用“幽灵卡”画飞牌过程。
+class PopOrderScene extends StatelessWidget {
+  const PopOrderScene({
+    super.key,
+    required this.state,
+    this.phase = PopOrderAnimPhase.idle,
+    this.progress = 1,
+  });
+
+  final PopOrderState state;
+  final PopOrderAnimPhase phase;
+  final double progress;
+
+  static const double canvasW = 800;
+  static const double canvasH = 250;
+
+  // 待入栈区（左）
+  static const double inX0 = 26;
+  static const double inY = 34;
+  static const double cardW = 46;
+  static const double cardH = 40;
+  static const double cardGap = 8;
+
+  // 栈区（中）
+  static const double stX = 330;
+  static const double stW = 120;
+  static const double stH = 38;
+  static const double stBaseY = 232;
+  static const int stSlots = 4;
+
+  // 输出区（右）
+  static const double outX0 = 536;
+
+  static Rect incomingRect(int value) => Rect.fromLTWH(
+      inX0 + (value - 1) * (cardW + cardGap), inY, cardW, cardH);
+
+  static Rect stackRect(int level) =>
+      Rect.fromLTWH(stX, stBaseY - (level + 1) * stH, stW, stH);
+
+  static Rect outputRect(int index) =>
+      Rect.fromLTWH(outX0 + index * (cardW + cardGap), inY, cardW, cardH);
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: canvasW,
+      height: canvasH,
+      child: CustomPaint(
+        painter: _PopOrderPainter(
+          state: state,
+          phase: phase,
+          progress: progress,
+        ),
+      ),
+    );
+  }
+}
+
+class _PopOrderPainter extends CustomPainter {
+  const _PopOrderPainter({
+    required this.state,
+    required this.phase,
+    required this.progress,
+  });
+
+  final PopOrderState state;
+  final PopOrderAnimPhase phase;
+  final double progress;
+
+  static const Color _borderCol = Color(0xFF8C8172);
+  static const Color _textCol = Color(0xFF3B3A36);
+  static const Color _hiCol = Color(0xFF4A90D9);
+  static const Color _doneCol = Color(0xFFE8E4DA);
+  static const Color _stackCol = Color(0xFF993C1D);
+  static const Color _greenCol = Color(0xFF7FA35A);
+  static const Color _redCol = Color(0xFFC0392B);
+  static const Color _labelCol = Color(0xFF8C8172);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    _drawLabels(canvas);
+    _drawIncoming(canvas);
+    _drawStackOutline(canvas);
+    _drawStack(canvas);
+    _drawOutput(canvas);
+
+    switch (phase) {
+      case PopOrderAnimPhase.pushing:
+        _animatePush(canvas);
+        break;
+      case PopOrderAnimPhase.popping:
+        _animatePop(canvas);
+        break;
+      case PopOrderAnimPhase.idle:
+        break;
+    }
+  }
+
+  void _drawLabels(Canvas canvas) {
+    _drawText(canvas, '还没入栈（顺序固定，只能按顺序拿）',
+        const Offset(PopOrderScene.inX0, 8), fontSize: 12, color: _labelCol);
+    _drawText(canvas, '栈（只能拿最上面那块）',
+        const Offset(PopOrderScene.stX, 8), fontSize: 12, color: _stackCol);
+    _drawText(canvas, '出来的顺序（虚线是目标）',
+        const Offset(PopOrderScene.outX0, 8), fontSize: 12, color: _labelCol);
+  }
+
+  /// 左边待入栈：已入的淡出，下一张蓝框高亮，其余普通。
+  void _drawIncoming(Canvas canvas) {
+    final count = state.question.count;
+    for (var v = 1; v <= count; v++) {
+      final done = v < state.nextToPush;
+      final isNext = v == state.nextToPush;
+      // 入栈动画途中：这张牌正飞走，原槽位先空着。
+      if (phase == PopOrderAnimPhase.pushing && isNext) continue;
+      _drawCard(
+        canvas,
+        PopOrderScene.incomingRect(v),
+        '$v',
+        fill: done ? _doneCol : Colors.white,
+        border: isNext ? _hiCol : _borderCol,
+        borderWidth: isNext ? 3 : 1.5,
+        textColor: done ? _borderCol : _textCol,
+        dashed: false,
+      );
+    }
+  }
+
+  void _drawStackOutline(Canvas canvas) {
+    final outline = Rect.fromLTWH(
+      PopOrderScene.stX,
+      PopOrderScene.stBaseY - PopOrderScene.stSlots * PopOrderScene.stH,
+      PopOrderScene.stW,
+      PopOrderScene.stSlots * PopOrderScene.stH,
+    );
+    final r = RRect.fromRectAndRadius(outline, const Radius.circular(10));
+    canvas.drawRRect(r, Paint()..color = const Color(0xFFF3F0E9));
+    canvas.drawRRect(
+      r,
+      Paint()
+        ..color = const Color(0xFFD6CBB6)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+  }
+
+  void _drawStack(Canvas canvas) {
+    final stack = state.stack;
+    // 入栈动画：栈顶那块正飞进来，先藏起来等幽灵卡落位。
+    final hideTop =
+        phase == PopOrderAnimPhase.pushing && progress < 0.95 && stack.isNotEmpty;
+    for (var level = 0; level < stack.length; level++) {
+      if (hideTop && level == stack.length - 1) continue;
+      final isTop = level == stack.length - 1;
+      _drawCard(
+        canvas,
+        PopOrderScene.stackRect(level),
+        '${stack[level]}',
+        fill: Colors.white,
+        border: isTop ? _stackCol : _borderCol,
+        borderWidth: isTop ? 3 : 1.5,
+        textColor: _stackCol,
+        dashed: false,
+      );
+    }
+    // 出栈动画：被弹走的那块（原本在 stack.length 这一层）先补画回原位，
+    // 让飞牌有“从哪来”的起点；飞到输出区后才消失。
+    if (phase == PopOrderAnimPhase.popping &&
+        state.output.isNotEmpty &&
+        progress < 0.95) {
+      _drawCard(
+        canvas,
+        PopOrderScene.stackRect(stack.length),
+        '${state.output.last}',
+        fill: Colors.white,
+        border: _stackCol,
+        borderWidth: 2,
+        textColor: _stackCol,
+        dashed: false,
+      );
+    }
+  }
+
+  void _drawOutput(Canvas canvas) {
+    final target = state.question.target;
+    for (var i = 0; i < target.length; i++) {
+      final filled = i < state.output.length;
+      // 出栈动画：最后一格正飞进来，先空着等幽灵卡落位。
+      final flying = phase == PopOrderAnimPhase.popping &&
+          i == state.output.length - 1 &&
+          progress < 0.95;
+      if (flying) continue;
+      final value = filled ? state.output[i] : target[i];
+      final wrong = filled && state.output[i] != target[i];
+      _drawCard(
+        canvas,
+        PopOrderScene.outputRect(i),
+        '$value',
+        fill: wrong
+            ? const Color(0xFFFFE9E4)
+            : (filled ? Colors.white : const Color(0xFFF7F5F0)),
+        border: wrong ? _redCol : (filled ? _borderCol : _borderCol),
+        borderWidth: filled ? 2 : 1.2,
+        textColor: wrong ? _redCol : (filled ? _textCol : _borderCol),
+        dashed: !filled,
+      );
+    }
+    if (state.solved) {
+      _drawText(canvas, '✓ 凑出来了！',
+          const Offset(PopOrderScene.outX0, 86),
+          fontSize: 13, color: _greenCol, bold: true);
+    }
+  }
+
+  void _animatePush(Canvas canvas) {
+    if (state.stack.isEmpty) return;
+    final v = state.stack.last;
+    final from = PopOrderScene.incomingRect(v);
+    final to = PopOrderScene.stackRect(state.stack.length - 1);
+    _drawGhost(canvas, _lerp(from, to), '$v', _hiCol);
+  }
+
+  void _animatePop(Canvas canvas) {
+    if (state.output.isEmpty) return;
+    final v = state.output.last;
+    final from = PopOrderScene.stackRect(state.stack.length);
+    final to = PopOrderScene.outputRect(state.output.length - 1);
+    _drawGhost(canvas, _lerp(from, to), '$v', _stackCol);
+  }
+
+  Rect _lerp(Rect a, Rect b) {
+    final t = Curves.easeInOutCubic.transform(progress.clamp(0.0, 1.0));
+    return Rect.fromLTWH(
+      a.left + (b.left - a.left) * t,
+      a.top + (b.top - a.top) * t,
+      a.width + (b.width - a.width) * t,
+      a.height + (b.height - a.height) * t,
+    );
+  }
+
+  void _drawGhost(Canvas canvas, Rect rect, String label, Color color) {
+    _drawCard(canvas, rect, label,
+        fill: Colors.white,
+        border: color,
+        borderWidth: 2.5,
+        textColor: color,
+        dashed: false,
+        fontSize: 16);
+  }
+
+  void _drawCard(Canvas canvas, Rect rect, String label,
+      {required Color fill,
+      required Color border,
+      required double borderWidth,
+      required Color textColor,
+      required bool dashed,
+      double fontSize = 16}) {
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(8));
+    canvas.drawRRect(rrect, Paint()..color = fill);
+    if (dashed) {
+      _drawDashedRRect(canvas, rect, border);
+    } else {
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = border
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = borderWidth,
+      );
+    }
+    _drawText(canvas, label, rect.center,
+        fontSize: fontSize, color: textColor, bold: true, center: true);
+  }
+
+  void _drawDashedRRect(Canvas canvas, Rect rect, Color color) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.2
+      ..style = PaintingStyle.stroke;
+    void dash(Offset a, Offset b) {
+      final total = (b - a).distance;
+      if (total <= 0) return;
+      final dir = (b - a) / total;
+      double d = 0;
+      while (d < total) {
+        final end = d + 4 > total ? total : d + 4;
+        canvas.drawLine(a + dir * d, a + dir * end, paint);
+        d += 8;
+      }
+    }
+
+    dash(Offset(rect.left + 8, rect.top), Offset(rect.right - 8, rect.top));
+    dash(Offset(rect.right, rect.top + 8),
+        Offset(rect.right, rect.bottom - 8));
+    dash(Offset(rect.left + 8, rect.bottom),
+        Offset(rect.right - 8, rect.bottom));
+    dash(Offset(rect.left, rect.top + 8),
+        Offset(rect.left, rect.bottom - 8));
+  }
+
+  void _drawText(Canvas canvas, String text, Offset pos,
+      {double fontSize = 13,
+      Color color = _textCol,
+      bool bold = false,
+      bool center = false}) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w500,
+          color: color,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final origin = center
+        ? Offset(pos.dx - tp.width / 2, pos.dy - tp.height / 2)
+        : pos;
+    tp.paint(canvas, origin);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PopOrderPainter oldDelegate) => true;
+}

@@ -43,20 +43,20 @@ const List<Level> kLevels = [
     content: 'queue_tutorial', // 指向 queue_tutorial_page 的队列教学
   ),
   Level(
-    id: 6,
+    id: 7,
     themeId: 3,
     orderNo: 1,
     type: LevelType.challenge,
-    name: '主题关：转换流水线',
-    content: 'prefix_restore', // 指向 pipeline_challenge_page 的前缀→中缀题
+    name: '主题关：轮转出队',
+    content: 'rotate_dequeue', // 指向 rotate_challenge_page 的轮转出队题
   ),
   Level(
-    id: 7,
+    id: 6,
     themeId: 3,
     orderNo: 2,
     type: LevelType.challenge,
-    name: '主题关 2',
-    content: '（题干待填）',
+    name: '主题关：迷宫探路',
+    content: 'maze_bfs', // 指向 maze_challenge_page 的 BFS 迷宫探路题
   ),
 
   // ── 栈（themeId=2）────────────────────────────────
@@ -69,20 +69,20 @@ const List<Level> kLevels = [
     content: 'stack_tutorial', // 指向 stack_tutorial_page 的栈教学
   ),
   Level(
-    id: 9,
+    id: 10,
     themeId: 2,
     orderNo: 1,
     type: LevelType.challenge,
-    name: '主题关：后缀还原',
-    content: 'postfix_restore', // 指向 postfix_challenge_page 的后缀→中缀题
+    name: '主题关：出栈顺序',
+    content: 'pop_order', // 指向 pop_order_challenge_page 的出栈顺序题
   ),
   Level(
-    id: 10,
+    id: 9,
     themeId: 2,
     orderNo: 2,
     type: LevelType.challenge,
-    name: '主题关 2',
-    content: '（题干待填）',
+    name: '主题关：后缀还原',
+    content: 'postfix_restore', // 指向 postfix_challenge_page 的后缀→中缀题
   ),
 
   // ── 树（themeId=4）───────────────────────────────
@@ -92,23 +92,23 @@ const List<Level> kLevels = [
     orderNo: 0,
     type: LevelType.tutorial,
     name: '教学：树的遍历',
-    content: 'wip',
+    content: 'tree_traversal_tutorial', // 指向 tree_tutorial_page 的三页教学
   ),
   Level(
     id: 12,
     themeId: 4,
     orderNo: 1,
     type: LevelType.challenge,
-    name: '主题关 1',
-    content: '（题干待填）',
+    name: '主题关：遍历打卡',
+    content: 'traversal_check', // 指向 traversal_challenge_page 的遍历序列题
   ),
   Level(
     id: 13,
     themeId: 4,
     orderNo: 2,
     type: LevelType.challenge,
-    name: '主题关 2',
-    content: '（题干待填）',
+    name: '主题关：BST 寻宝',
+    content: 'bst_search', // 指向 bst_challenge_page 的二叉搜索树查找题
   ),
 
   // ── 图（themeId=5）───────────────────────────────

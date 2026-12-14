@@ -5,14 +5,20 @@ import '../data/level_data.dart';
 import '../logic/level_unlock.dart';
 import '../models/level.dart';
 import '../state/learner_progress.dart';
-import 'merge_challenge_page.dart';
+import '../levels/linked_list/双链合一/pages/merge_challenge_page.dart';
 import 'placeholder_level_page.dart';
-import 'queue_tutorial_page.dart';
-import 'stack_tutorial_page.dart';
-import 'tutorial_page.dart';
-import '../levels/linked_list/cycle_challenge/cycle_challenge_page.dart';
-import '../levels/queue/expression_pipeline/pipeline_challenge_page.dart';
-import '../levels/stack/postfix_convert/postfix_challenge_page.dart';
+import '../levels/queue/入队出队教学/pages/queue_tutorial_page.dart';
+import '../levels/stack/进栈出栈教学/pages/stack_tutorial_page.dart';
+import '../levels/linked_list/尾插法教学/pages/tutorial_page.dart';
+import '../levels/linked_list/龟兔判环/pages/cycle_challenge_page.dart';
+import '../levels/queue/迷宫探路/pages/maze_challenge_page.dart';
+import '../levels/queue/轮转出队/pages/rotate_challenge_page.dart';
+import '../levels/stack/后缀还原/pages/postfix_challenge_page.dart';
+import '../levels/stack/出栈顺序/pages/pop_order_challenge_page.dart';
+import '../levels/tree/树的遍历/pages/tree_tutorial_page.dart';
+import '../levels/tree/遍历打卡/pages/traversal_challenge_page.dart';
+import '../levels/tree/BST寻宝/pages/bst_challenge_page.dart';
+import '../theme.dart';
 
 /// 主题地图页（原文件丢失，按幸存代码的约定重建）。
 ///
@@ -67,14 +73,15 @@ class ThemeWorldPage extends StatelessWidget {
               Text(
                 '${theme.name} · 已通关 $completed / ${levels.length} 关',
                 style: const TextStyle(
+                  fontFamily: kFontFamily,
                     fontSize: 15,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: Color(0xFF3A2E1F)),
               ),
               const SizedBox(height: 4),
               const Text(
                 '通关一关，解锁下一关',
-                style: TextStyle(fontSize: 12, color: Color(0xFF8C8172)),
+                style: TextStyle(fontFamily: kFontFamily, fontWeight: FontWeight.w500, fontSize: 12, color: Color(0xFF8C8172)),
               ),
               Expanded(
                 child: Center(
@@ -127,7 +134,7 @@ class ThemeWorldPage extends StatelessWidget {
             ),
             const SizedBox(width: 5),
             Text(label,
-                style: const TextStyle(fontSize: 12, color: Color(0xFF8C8172))),
+                style: const TextStyle(fontFamily: kFontFamily, fontWeight: FontWeight.w500, fontSize: 12, color: Color(0xFF8C8172))),
           ],
         );
     return Padding(
@@ -186,12 +193,22 @@ class ThemeWorldPage extends StatelessWidget {
         return CycleChallengePage(level: level, onFinish: finish);
       case 'queue_tutorial':
         return QueueTutorialPage(onFinish: finish);
-      case 'prefix_restore':
-        return PipelineChallengePage(level: level, onFinish: finish);
+      case 'maze_bfs':
+        return MazeChallengePage(level: level, onFinish: finish);
+      case 'rotate_dequeue':
+        return RotateChallengePage(level: level, onFinish: finish);
       case 'stack_tutorial':
         return StackTutorialPage(onFinish: finish);
+      case 'pop_order':
+        return PopOrderChallengePage(level: level, onFinish: finish);
       case 'postfix_restore':
         return PostfixChallengePage(level: level, onFinish: finish);
+      case 'tree_traversal_tutorial':
+        return TreeTutorialPage(onFinish: finish);
+      case 'traversal_check':
+        return TraversalChallengePage(level: level, onFinish: finish);
+      case 'bst_search':
+        return BstChallengePage(level: level, onFinish: finish);
       default:
         // 'wip' 与 '（题干待填）' 都进占位页，明确告诉玩家还没做好。
         return PlaceholderLevelPage(level: level);
@@ -273,8 +290,9 @@ class _LevelNode extends StatelessWidget {
                     Text(
                       level.isTutorial ? '教学关' : '主题关 ${level.orderNo}',
                       style: TextStyle(
+                        fontFamily: kFontFamily,
                           fontSize: 12,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: FontWeight.w500,
                           color: _color),
                     ),
                   ],
@@ -285,6 +303,8 @@ class _LevelNode extends StatelessWidget {
                   textAlign: TextAlign.center,
                   maxLines: 2,
                   style: TextStyle(
+                    fontFamily: kFontFamily,
+                    fontWeight: FontWeight.w500,
                     fontSize: 13,
                     height: 1.35,
                     color: isLocked

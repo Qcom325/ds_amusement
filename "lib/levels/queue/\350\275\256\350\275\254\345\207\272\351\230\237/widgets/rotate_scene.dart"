@@ -1,0 +1,368 @@
+import 'package:flutter/material.dart';
+
+import '../logic/rotate_flow.dart';
+import '../../../../theme.dart';
+
+/// 「轮转出队」的画面阶段（只管怎么画，判定全在 flow）。
+enum RotateAnimPhase { idle, requeueing, dequeuing }
+
+/// 画布：上方一条队列（队头在左、队尾在右），下方目标/已出序列。
+/// 页面每帧把 [phase]/[progress] 传进来，用「幽灵卡」画飞牌过程。
+class RotateScene extends StatelessWidget {
+  const RotateScene({
+    super.key,
+    required this.state,
+    this.phase = RotateAnimPhase.idle,
+    this.progress = 1,
+  });
+
+  final RotateState state;
+  final RotateAnimPhase phase;
+  final double progress;
+
+  static const double canvasW = 800;
+  static const double canvasH = 250;
+
+  // 队列区（上）
+  static const double qX0 = 60;
+  static const double qY = 52;
+  static const double qCardW = 72;
+  static const double qCardH = 46;
+  static const double qGap = 12;
+  static const int qSlots = 5;
+
+  // 「出队再入队」时，被取出的队头暂时拿在手上的位置。
+  static Rect get holdRect => Rect.fromLTWH(520, qY, qCardW, qCardH);
+
+  // 输出区（下）
+  static const double oX0 = 210;
+  static const double oY = 176;
+  static const double oCardW = 56;
+  static const double oCardH = 42;
+  static const double oGap = 10;
+
+  static Rect queueRect(int i) =>
+      Rect.fromLTWH(qX0 + i * (qCardW + qGap), qY, qCardW, qCardH);
+
+  static Rect outputRect(int i) =>
+      Rect.fromLTWH(oX0 + i * (oCardW + oGap), oY, oCardW, oCardH);
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: canvasW,
+      height: canvasH,
+      child: CustomPaint(
+        painter: _RotatePainter(
+          state: state,
+          phase: phase,
+          progress: progress,
+        ),
+      ),
+    );
+  }
+}
+
+class _RotatePainter extends CustomPainter {
+  const _RotatePainter({
+    required this.state,
+    required this.phase,
+    required this.progress,
+  });
+
+  final RotateState state;
+  final RotateAnimPhase phase;
+  final double progress;
+
+  static const Color _borderCol = Color(0xFF8C8172);
+  static const Color _textCol = Color(0xFF3B3A36);
+  static const Color _hiCol = Color(0xFF4A90D9);
+  static const Color _queueCol = Color(0xFF0F766E);
+  static const Color _greenCol = Color(0xFF7FA35A);
+  static const Color _redCol = Color(0xFFC0392B);
+  static const Color _labelCol = Color(0xFF8C8172);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    _drawQueueOutline(canvas);
+    _drawHoldSlot(canvas);
+    _drawQueue(canvas);
+    _drawOutput(canvas);
+
+    switch (phase) {
+      case RotateAnimPhase.requeueing:
+        _animateRequeue(canvas);
+        break;
+      case RotateAnimPhase.dequeuing:
+        _animateDequeue(canvas);
+        break;
+      case RotateAnimPhase.idle:
+        break;
+    }
+
+    // 文字最后画，保证「队头 / 队尾」等标签不会被外框或卡片盖住。
+    _drawLabels(canvas);
+  }
+
+  /// 队头/队尾标签跟随当前队列长度；出队动画中按出队前的长度算。
+  int get _labelQueueLength {
+    final n = state.queue.length;
+    if (phase == RotateAnimPhase.dequeuing) return n + 1;
+    return n < 1 ? 1 : n;
+  }
+
+  void _drawLabels(Canvas canvas) {
+    _drawText(canvas, '队列（队头出、队尾入；「出队再入队」= 队头出队后从队尾重新入队）',
+        const Offset(RotateScene.qX0, 8), fontSize: 12, color: _labelCol);
+    _drawText(canvas, '队头',
+        Offset(RotateScene.qX0 + RotateScene.qCardW / 2, 33),
+        fontSize: 12, color: _hiCol, bold: true, center: true);
+    final tailCenterX = RotateScene.qX0 +
+        (_labelQueueLength - 1) * (RotateScene.qCardW + RotateScene.qGap) +
+        RotateScene.qCardW / 2;
+    _drawText(canvas, '队尾', Offset(tailCenterX, 33),
+        fontSize: 12, color: _queueCol, bold: true, center: true);
+
+    _drawText(canvas, '判断逻辑①：这一格要的数不在队头 → 把前面的数依次「出队再入队」',
+        const Offset(24, 116), fontSize: 12, color: _labelCol);
+    _drawText(canvas, '判断逻辑②：队头正好是这一格要的 → 出队',
+        const Offset(24, 136), fontSize: 12, color: _labelCol);
+    _drawText(canvas, '出来的顺序（虚线是目标，实线是已出）',
+        const Offset(RotateScene.oX0, 156), fontSize: 12, color: _labelCol);
+  }
+
+  /// 队列整体轮廓：淡色外框标明「这里就是队列」。
+  void _drawQueueOutline(Canvas canvas) {
+    final outline = Rect.fromLTWH(
+      RotateScene.qX0 - 8,
+      RotateScene.qY - 8,
+      RotateScene.qSlots * (RotateScene.qCardW + RotateScene.qGap) - RotateScene.qGap + 16,
+      RotateScene.qCardH + 16,
+    );
+    final r = RRect.fromRectAndRadius(outline, const Radius.circular(10));
+    canvas.drawRRect(r, Paint()..color = const Color(0xFFF3F0E9));
+    canvas.drawRRect(
+      r,
+      Paint()
+        ..color = const Color(0xFFD6CBB6)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+  }
+
+  /// 常驻的虚线空位：队头出队后，那张卡暂时拿在这里。
+  void _drawHoldSlot(Canvas canvas) {
+    final rect = RotateScene.holdRect;
+    _drawCard(canvas, rect, '',
+        fill: const Color(0xFFF7F5F0),
+        border: _labelCol,
+        borderWidth: 1.2,
+        textColor: _labelCol,
+        dashed: true);
+    _drawText(canvas, '暂时取出的卡',
+        Offset(rect.center.dx, rect.bottom + 13),
+        fontSize: 11, color: _labelCol, center: true);
+  }
+
+  void _drawQueue(Canvas canvas) {
+    final q = state.queue;
+    final isRequeue = phase == RotateAnimPhase.requeueing;
+    final isDequeue = phase == RotateAnimPhase.dequeuing;
+
+    if ((isRequeue || isDequeue) && q.isNotEmpty) {
+      // 动画期间留下的卡从「出队前的旧位置」逐帧前移一位；
+      // 被取出的那张由幽灵卡单独画，不会和别的卡叠在一起。
+      final t = isRequeue
+          ? Curves.easeInOutCubic
+              .transform(((progress - 0.5) / 0.5).clamp(0.0, 1.0))
+          : Curves.easeInOutCubic.transform(progress.clamp(0.0, 1.0));
+      final keep = isRequeue ? q.length - 1 : q.length;
+      for (var i = 0; i < keep; i++) {
+        final from = RotateScene.queueRect(i + 1);
+        final to = RotateScene.queueRect(i);
+        _queueCard(
+          canvas,
+          Rect.fromLTWH(
+            from.left + (to.left - from.left) * t,
+            from.top,
+            RotateScene.qCardW,
+            RotateScene.qCardH,
+          ),
+          q[i],
+          i == 0,
+        );
+      }
+      return;
+    }
+
+    for (var i = 0; i < q.length; i++) {
+      _queueCard(canvas, RotateScene.queueRect(i), q[i], i == 0);
+    }
+  }
+
+  void _queueCard(Canvas canvas, Rect rect, int value, bool isHead) {
+    final color = isHead ? _hiCol : _queueCol;
+    _drawCard(canvas, rect, '$value',
+        fill: Colors.white,
+        border: color,
+        borderWidth: isHead ? 3 : 1.5,
+        textColor: color,
+        dashed: false,
+        fontSize: 20);
+  }
+
+  void _drawOutput(Canvas canvas) {
+    final target = state.question.target;
+    for (var i = 0; i < target.length; i++) {
+      final filled = i < state.output.length;
+      final flying = phase == RotateAnimPhase.dequeuing &&
+          i == state.output.length - 1 &&
+          progress < 0.95;
+      if (flying) continue;
+      final value = filled ? state.output[i] : target[i];
+      final wrong = filled && state.output[i] != target[i];
+      _drawCard(
+        canvas,
+        RotateScene.outputRect(i),
+        '$value',
+        fill: wrong
+            ? const Color(0xFFFFE9E4)
+            : (filled ? Colors.white : const Color(0xFFF7F5F0)),
+        border: wrong ? _redCol : _borderCol,
+        borderWidth: filled ? 2 : 1.2,
+        textColor: wrong ? _redCol : (filled ? _textCol : _borderCol),
+        dashed: !filled,
+        fontSize: 18,
+      );
+    }
+    if (state.solved) {
+      _drawText(canvas, '✓ 凑出来了！',
+          const Offset(RotateScene.oX0, 226),
+          fontSize: 13, color: _greenCol, bold: true);
+    }
+  }
+
+  /// 出队再入队：前半段「队头出队 → 拿到手上」，后半段「从队尾重新入队」。
+  void _animateRequeue(Canvas canvas) {
+    if (state.queue.isEmpty) return;
+    final v = state.queue.last;
+    final from = RotateScene.queueRect(0);
+    final hold = RotateScene.holdRect;
+    final to = RotateScene.queueRect(state.queue.length - 1);
+    if (progress < 0.5) {
+      _drawGhost(canvas, _lerp(from, hold, progress / 0.5), '$v', _queueCol);
+      _drawText(canvas, '① 出队：把队头拿在手上',
+          const Offset(500, 26), fontSize: 12, color: _hiCol, bold: true);
+    } else {
+      _drawGhost(
+          canvas, _lerp(hold, to, (progress - 0.5) / 0.5), '$v', _queueCol);
+      _drawText(canvas, '② 从队尾重新入队',
+          const Offset(500, 26), fontSize: 12, color: _queueCol, bold: true);
+    }
+  }
+
+  /// 出队：一张卡从队头飞到输出区刚放下的那一格。
+  void _animateDequeue(Canvas canvas) {
+    if (state.output.isEmpty) return;
+    final v = state.output.last;
+    final from = RotateScene.queueRect(0);
+    final to = RotateScene.outputRect(state.output.length - 1);
+    _drawGhost(canvas, _lerp(from, to, progress), '$v', _hiCol);
+  }
+
+  Rect _lerp(Rect a, Rect b, double t) {
+    final e = Curves.easeInOutCubic.transform(t.clamp(0.0, 1.0));
+    return Rect.fromLTWH(
+      a.left + (b.left - a.left) * e,
+      a.top + (b.top - a.top) * e,
+      a.width + (b.width - a.width) * e,
+      a.height + (b.height - a.height) * e,
+    );
+  }
+
+  void _drawGhost(Canvas canvas, Rect rect, String label, Color color) {
+    _drawCard(canvas, rect, label,
+        fill: Colors.white,
+        border: color,
+        borderWidth: 2.5,
+        textColor: color,
+        dashed: false,
+        fontSize: 18);
+  }
+
+  void _drawCard(Canvas canvas, Rect rect, String label,
+      {required Color fill,
+      required Color border,
+      required double borderWidth,
+      required Color textColor,
+      required bool dashed,
+      double fontSize = 16}) {
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(8));
+    canvas.drawRRect(rrect, Paint()..color = fill);
+    if (dashed) {
+      _drawDashedRRect(canvas, rect, border);
+    } else {
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = border
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = borderWidth,
+      );
+    }
+    _drawText(canvas, label, rect.center,
+        fontSize: fontSize, color: textColor, bold: true, center: true);
+  }
+
+  void _drawDashedRRect(Canvas canvas, Rect rect, Color color) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.2
+      ..style = PaintingStyle.stroke;
+    void dash(Offset a, Offset b) {
+      final total = (b - a).distance;
+      if (total <= 0) return;
+      final dir = (b - a) / total;
+      double d = 0;
+      while (d < total) {
+        final end = d + 4 > total ? total : d + 4;
+        canvas.drawLine(a + dir * d, a + dir * end, paint);
+        d += 8;
+      }
+    }
+
+    dash(Offset(rect.left + 8, rect.top), Offset(rect.right - 8, rect.top));
+    dash(Offset(rect.right, rect.top + 8),
+        Offset(rect.right, rect.bottom - 8));
+    dash(Offset(rect.left + 8, rect.bottom),
+        Offset(rect.right - 8, rect.bottom));
+    dash(Offset(rect.left, rect.top + 8),
+        Offset(rect.left, rect.bottom - 8));
+  }
+
+  void _drawText(Canvas canvas, String text, Offset pos,
+      {double fontSize = 13,
+      Color color = _textCol,
+      bool bold = false,
+      bool center = false}) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w500,
+          color: color,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final origin = center
+        ? Offset(pos.dx - tp.width / 2, pos.dy - tp.height / 2)
+        : pos;
+    tp.paint(canvas, origin);
+  }
+
+  @override
+  bool shouldRepaint(covariant _RotatePainter oldDelegate) => true;
+}

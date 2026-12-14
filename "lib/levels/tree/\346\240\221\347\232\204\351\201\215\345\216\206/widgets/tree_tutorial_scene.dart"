@@ -1,0 +1,341 @@
+import 'package:flutter/material.dart';
+
+import '../logic/tree_tutorial_flow.dart';
+import '../../../../logic/tree_model.dart';
+import '../../../../theme.dart';
+
+/// 教学关画布：中间一棵树（圆节点 + 连线），下方访问序列条，右侧旁白/说明框。
+/// 玩家可点节点，页面通过 [onNodeTap] 讲解该节点的身份。
+class TreeTutorialScene extends StatelessWidget {
+  const TreeTutorialScene({
+    super.key,
+    required this.page,
+    required this.onNodeTap,
+    this.highlightValue = -1,
+    this.explorerValue = -1,
+    this.visited = const <int>[],
+    this.sideTitle = '',
+    this.sideText = '',
+    this.explorerFrom = -1,
+    this.animProgress = 1,
+  });
+
+  /// 0=认识树 1=深度优先 2=广度优先
+  final int page;
+  final ValueChanged<int> onNodeTap;
+  final int highlightValue;
+  final int explorerValue;
+  final List<int> visited;
+  final String sideTitle;
+  final String sideText;
+  final int explorerFrom; // 探险家本步的起点节点（-1 表示直接站到 explorerValue）
+  final double animProgress;
+
+  static const double canvasW = 820;
+  static const double canvasH = 370;
+
+  // 树区（左中）
+  static const double treeX = 30;
+  static const double treeY = 70;
+  static const double colW = 54; // 中序每个列的水平间距
+  static const double rowH = 80; // 每层垂直间距
+  static const double nodeR = 22;
+
+  // 访问序列条（底部）
+  static const double seqY = 316;
+  static const double seqX = 30;
+  static const double seqW = 40;
+  static const double seqH = 40;
+
+  // 右侧说明框
+  static const double sideX = 470;
+  static const double sideY = 70;
+  static const double sideW = 330;
+  static const double sideH = 210;
+
+  /// 节点中心：col（中序号）× 行深。
+  static Offset nodeCenter(TreePos pos) => Offset(
+        treeX + (pos.col + 0.5) * colW + 40,
+        treeY + pos.row * rowH + nodeR,
+      );
+
+  /// 按值找节点中心。
+  static Offset centerOf(int value) {
+    final pos = layoutTree(kDemoTree).firstWhere((p) => p.value == value);
+    return nodeCenter(pos);
+  }
+
+  /// 命中测试：点击落在哪个节点圆内，返回其值，否则 -1。
+  static int nodeAt(Offset pos) {
+    for (final p in layoutTree(kDemoTree)) {
+      if ((nodeCenter(p) - pos).distance <= nodeR + 4) return p.value;
+    }
+    return -1;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: canvasW,
+      height: canvasH,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (d) {
+          final v = nodeAt(d.localPosition);
+          if (v >= 0) onNodeTap(v);
+        },
+        child: CustomPaint(
+          painter: _TreeTutorialPainter(
+            page: page,
+            highlightValue: highlightValue,
+            explorerValue: explorerValue,
+            visited: visited,
+            sideTitle: sideTitle,
+            sideText: sideText,
+            explorerFrom: explorerFrom,
+            animProgress: animProgress,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TreeTutorialPainter extends CustomPainter {
+  const _TreeTutorialPainter({
+    required this.page,
+    required this.highlightValue,
+    required this.explorerValue,
+    required this.visited,
+    required this.sideTitle,
+    required this.sideText,
+    required this.explorerFrom,
+    required this.animProgress,
+  });
+
+  final int page;
+  final int highlightValue;
+  final int explorerValue;
+  final List<int> visited;
+  final String sideTitle;
+  final String sideText;
+  final int explorerFrom;
+  final double animProgress;
+
+  static const Color _lineCol = Color(0xFFB4AB99);
+  static const Color _textCol = Color(0xFF3B3A36);
+  static const Color _labelCol = Color(0xFF8C8172);
+  static const Color _hiCol = Color(0xFF4A90D9);
+  static const Color _explorerCol = Color(0xFFE08A3C);
+  static const Color _doneCol = Color(0xFF7FA35A);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    _drawEdges(canvas);
+    _drawNodes(canvas);
+    if (page != 0) _drawExplorer(canvas);
+    if (page != 0) _drawSequence(canvas);
+    _drawSideBox(canvas);
+  }
+
+  void _drawEdges(Canvas canvas) {
+    final posList = layoutTree(kDemoTree);
+    final byValue = {for (final p in posList) p.value: p};
+    void edge(int parent, int child) {
+      final a = TreeTutorialScene.nodeCenter(byValue[parent]!);
+      final b = TreeTutorialScene.nodeCenter(byValue[child]!);
+      canvas.drawLine(
+        a,
+        b,
+        Paint()
+          ..color = _lineCol
+          ..strokeWidth = 2,
+      );
+    }
+
+    edge(1, 2);
+    edge(1, 3);
+    edge(2, 4);
+    edge(2, 5);
+    edge(3, 6);
+    edge(3, 7);
+    _drawText(canvas, '根', TreeTutorialScene.nodeCenter(byValue[1]!) +
+        const Offset(0, -38),
+        fontSize: 11, color: _labelCol, center: true);
+  }
+
+  void _drawNodes(Canvas canvas) {
+    for (final p in layoutTree(kDemoTree)) {
+      final c = TreeTutorialScene.nodeCenter(p);
+      final isHi = p.value == highlightValue;
+      final isExplorer = p.value == explorerValue;
+      final visitIdx = visited.indexOf(p.value);
+      final isDone = visitIdx >= 0;
+
+      Color fill = Colors.white;
+      Color border = _lineCol;
+      double width = 1.6;
+      if (isDone) {
+        fill = const Color(0xFFE6F3EF);
+        border = _doneCol;
+        width = 2;
+      }
+      if (isHi) {
+        fill = const Color(0xFFE3F0FC);
+        border = _hiCol;
+        width = 3;
+      }
+      if (isExplorer) {
+        border = _explorerCol;
+        width = 3.5;
+      }
+
+      canvas.drawCircle(c, TreeTutorialScene.nodeR, Paint()..color = fill);
+      canvas.drawCircle(
+        c,
+        TreeTutorialScene.nodeR,
+        Paint()
+          ..color = border
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = width,
+      );
+      _drawText(canvas, '${p.value}', c,
+          fontSize: 16, color: isHi ? _hiCol : _textCol, bold: true, center: true);
+
+      // 已打卡的节点在右上角画一个绿色序号气泡。
+      if (isDone && page != 0) {
+        final badge = c + Offset(TreeTutorialScene.nodeR - 2, -TreeTutorialScene.nodeR + 2);
+        canvas.drawCircle(badge, 9, Paint()..color = _doneCol);
+        _drawText(canvas, '${visitIdx + 1}', badge,
+            fontSize: 11, color: Colors.white, bold: true, center: true);
+      }
+    }
+  }
+
+  /// 探险家：一个橙色小人圆点，沿父子连线从上一步平滑走到当前节点。
+  void _drawExplorer(Canvas canvas) {
+    if (explorerValue < 0) return;
+    final to = TreeTutorialScene.centerOf(explorerValue);
+    Offset p;
+    if (explorerFrom >= 0 && explorerFrom != explorerValue) {
+      final from = TreeTutorialScene.centerOf(explorerFrom);
+      final k = Curves.easeInOut.transform(animProgress.clamp(0.0, 1.0));
+      p = Offset(from.dx + (to.dx - from.dx) * k,
+              from.dy + (to.dy - from.dy) * k) +
+          const Offset(0, TreeTutorialScene.nodeR + 16);
+    } else {
+      p = to + const Offset(0, TreeTutorialScene.nodeR + 16);
+    }
+    canvas.drawCircle(p, 11, Paint()..color = _explorerCol);
+    _drawText(canvas, '探', p,
+        fontSize: 11, color: Colors.white, bold: true, center: true);
+    _drawText(canvas, '探险家', p + const Offset(0, 20),
+        fontSize: 10, color: _explorerCol, center: true);
+  }
+
+  /// 底部访问序列条：已访问的节点依次排开，虚线占位表示还没访问。
+  void _drawSequence(Canvas canvas) {
+    _drawText(canvas, '访问顺序：',
+        const Offset(TreeTutorialScene.seqX, TreeTutorialScene.seqY - 20),
+        fontSize: 12, color: _labelCol);
+    for (var i = 0; i < 7; i++) {
+      final r = Rect.fromLTWH(
+        TreeTutorialScene.seqX + i * (TreeTutorialScene.seqW + 6),
+        TreeTutorialScene.seqY,
+        TreeTutorialScene.seqW,
+        TreeTutorialScene.seqH,
+      );
+      final filled = i < visited.length;
+      final rr = RRect.fromRectAndRadius(r, const Radius.circular(8));
+      canvas.drawRRect(
+        rr,
+        Paint()
+          ..color = filled ? Colors.white : const Color(0xFFF7F5F0)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawRRect(
+        rr,
+        Paint()
+          ..color = filled ? _doneCol : const Color(0xFFD6CBB6)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = filled ? 2 : 1,
+      );
+      _drawText(canvas, filled ? '${visited[i]}' : '', r.center,
+          fontSize: 15, color: filled ? _doneCol : _labelCol, bold: true, center: true);
+    }
+  }
+
+  void _drawSideBox(Canvas canvas) {
+    final rect = Rect.fromLTWH(TreeTutorialScene.sideX, TreeTutorialScene.sideY,
+        TreeTutorialScene.sideW, TreeTutorialScene.sideH);
+    final rr = RRect.fromRectAndRadius(rect, const Radius.circular(14));
+    canvas.drawRRect(rr, Paint()..color = const Color(0xFFFFF6DA));
+    canvas.drawRRect(
+      rr,
+      Paint()
+        ..color = const Color(0xFFD9A441)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+    if (sideTitle.isNotEmpty) {
+      _drawText(canvas, sideTitle,
+          Offset(rect.left + 16, rect.top + 14),
+          fontSize: 15, color: const Color(0xFF9A6B1F), bold: true);
+    }
+    _wrapText(canvas, sideText,
+        Offset(rect.left + 16, rect.top + 44),
+        rect.width - 32, 13, _textCol, 1.6);
+  }
+
+  void _wrapText(Canvas canvas, String text, Offset origin, double maxWidth,
+      double fontSize, Color color, double height) {
+    final lineH = fontSize * height;
+    final chars = text.split('');
+    final buffer = <String>[];
+    var line = '';
+    for (final ch in chars) {
+      final test = line + ch;
+      final tp = TextPainter(
+        text: TextSpan(text: test,
+            style: TextStyle(fontFamily: kFontFamily, fontSize: fontSize)),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      if (tp.width > maxWidth && line.isNotEmpty) {
+        buffer.add(line);
+        line = ch;
+      } else {
+        line = test;
+      }
+    }
+    if (line.isNotEmpty) buffer.add(line);
+    for (var i = 0; i < buffer.length; i++) {
+      _drawText(canvas, buffer[i], origin + Offset(0, i * lineH),
+          fontSize: fontSize, color: color);
+    }
+  }
+
+  void _drawText(Canvas canvas, String text, Offset pos,
+      {double fontSize = 13,
+      Color color = _textCol,
+      bool bold = false,
+      bool center = false}) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w500,
+          color: color,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final origin =
+        center ? Offset(pos.dx - tp.width / 2, pos.dy - tp.height / 2) : pos;
+    tp.paint(canvas, origin);
+  }
+
+  @override
+  bool shouldRepaint(covariant _TreeTutorialPainter old) => true;
+}

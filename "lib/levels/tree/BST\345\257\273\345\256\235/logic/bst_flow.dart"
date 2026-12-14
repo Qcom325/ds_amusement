@@ -1,0 +1,209 @@
+/// 树主题关 2「BST 寻宝」——给一棵二叉搜索树和一个目标数，勇者从根出发，
+/// 每一步根据「目标比当前节点大还是小」决定往左还是往右，走到目标即通关。
+/// 纯逻辑，无界面代码。
+///
+/// 教学点：二叉搜索树「左子树都比根小、右子树都比根大」。
+/// 每走一步就排除掉一半节点——这就是树查找快的原因。
+/// 三题递进：2 步 → 3 步 → 4 步。
+
+import '../../../../logic/tree_model.dart';
+
+/// 一道寻宝题。
+class BstQuestion {
+  const BstQuestion({
+    required this.root,
+    required this.target,
+    required this.title,
+    required this.tip,
+  });
+
+  final TNode root;
+  final int target;
+  final String title;
+  final String tip;
+
+  /// 正确路径（从根到目标的值序列），出题自检/动画用。
+  List<int> get path {
+    final out = <int>[];
+    var cur = root;
+    while (true) {
+      out.add(cur.value);
+      if (cur.value == target) return out;
+      cur = target < cur.value ? cur.left! : cur.right!;
+    }
+  }
+}
+
+const TNode _treeQ1 = TNode(4,
+    left: TNode(2, left: TNode(1), right: TNode(3)),
+    right: TNode(6, left: TNode(5), right: TNode(7)));
+
+const TNode _treeQ2 = TNode(8,
+    left: TNode(4, left: TNode(2, left: TNode(1), right: TNode(3)),
+        right: TNode(6, left: TNode(5), right: TNode(7))),
+    right: TNode(12, left: TNode(10, left: TNode(9), right: TNode(11)),
+        right: TNode(14, left: TNode(13), right: TNode(15))));
+
+const TNode _treeQ3 = TNode(10,
+    left: TNode(5, left: TNode(2, left: TNode(1), right: TNode(3)),
+        right: TNode(7, left: TNode(6), right: TNode(8))),
+    right: TNode(15, left: TNode(12, left: TNode(11), right: TNode(13)),
+        right: TNode(18, right: TNode(20, left: TNode(19)))));
+
+const List<BstQuestion> kBstQuestions = [
+  BstQuestion(
+    root: _treeQ1,
+    target: 3,
+    title: '小试身手：两步找到',
+    tip: '3 比 4 小 → 往左到 2；3 比 2 大 → 往右，找到 3。每走一步就排除掉另一半。',
+  ),
+  BstQuestion(
+    root: _treeQ2,
+    target: 13,
+    title: '往深处走：三步找到',
+    tip: '13>8 往右到 12，13>12 往右到 14，13<14 往左到 13。越大就越往右，越小就越往左。',
+  ),
+  BstQuestion(
+    root: _treeQ3,
+    target: 19,
+    title: '深处寻宝：四步找到',
+    tip: '19>10→15，19>15→18，19>18→20，19<20→19。四步走完，整棵树只看了四个节点。',
+  ),
+];
+
+/// 玩家的选择。
+enum BstDirection { left, right }
+
+/// 一次操作的结果种类。
+enum BstOutcome {
+  moved, // 走了一步（还没到目标）
+  solved, // 走到目标，通关
+  wrong, // 走错方向（讲因果，锁定）
+  blocked, // 锁定期间再走被拦
+  undone, // 撤销了一步
+}
+
+class BstResult {
+  const BstResult(this.outcome, this.narration,
+      {this.fromValue = -1, this.toValue = -1, this.wrongDirection});
+
+  final BstOutcome outcome;
+  final String narration;
+  final int fromValue;
+  final int toValue;
+  final BstDirection? wrongDirection;
+}
+
+class _Snapshot {
+  _Snapshot(this.pathValues);
+
+  final List<int> pathValues;
+}
+
+/// 一局的状态。
+class BstState {
+  BstState(this.question)
+      : pathValues = <int>[question.root.value],
+        _history = <_Snapshot>[],
+        locked = false;
+
+  final BstQuestion question;
+
+  /// 勇者走过的节点值序列（含根）。
+  final List<int> pathValues;
+  final List<_Snapshot> _history;
+
+  bool locked;
+  bool get canUndo => _history.isNotEmpty || locked;
+
+  /// 勇者当前所在的节点。
+  TNode get current {
+    var cur = question.root;
+    for (var i = 1; i < pathValues.length; i++) {
+      cur = pathValues[i] < cur.value ? cur.left! : cur.right!;
+    }
+    return cur;
+  }
+
+  int get currentValue => current.value;
+
+  bool get solved => currentValue == question.target;
+
+  void _pushHistory() {
+    _history.add(_Snapshot(List<int>.from(pathValues)));
+  }
+
+  /// 往某个方向走一步。
+  BstResult step(BstDirection dir) {
+    if (locked) {
+      return const BstResult(BstOutcome.blocked, '先点「撤销」退回刚才那一步，再想想。');
+    }
+    if (solved) {
+      return const BstResult(BstOutcome.blocked, '已经找到宝物啦。');
+    }
+    final cur = current;
+    final target = question.target;
+    final shouldGoLeft = target < cur.value;
+    final wentLeft = dir == BstDirection.left;
+
+    if (wentLeft != shouldGoLeft) {
+      // 走错方向：讲因果 + 锁定。
+      _pushHistory();
+      locked = true;
+      final correct = shouldGoLeft ? '左' : '右';
+      final wrong = wentLeft ? '左' : '右';
+      final cmp = shouldGoLeft ? '比 $cur 小' : '比 $cur 大';
+      return BstResult(
+        BstOutcome.wrong,
+        '目标 $target $cmp，应该往$correct走，你往$wrong走了。'
+        ' BST 里往$wrong就走进了一整片不可能有 $target 的子树。点「撤销」退回。',
+        fromValue: cur.value,
+        wrongDirection: dir,
+      );
+    }
+
+    _pushHistory();
+    final next = wentLeft ? cur.left : cur.right;
+    if (next == null) {
+      // 理论上不会走到空（目标一定存在），防御性返回。
+      locked = true;
+      return BstResult(
+        BstOutcome.wrong,
+        '这个方向已经没有节点了，说明前面走错了。点「撤销」退回。',
+        fromValue: cur.value,
+        wrongDirection: dir,
+      );
+    }
+    pathValues.add(next.value);
+    if (next.value == target) {
+      return BstResult(
+        BstOutcome.solved,
+        '${question.tip}　找到宝物 $target 了！',
+        fromValue: cur.value,
+        toValue: next.value,
+      );
+    }
+    final cmp = target < next.value ? '小' : '大';
+    return BstResult(
+      BstOutcome.moved,
+      '$target 比 ${next.value} $cmp，继续往${target < next.value ? '左' : '右'}走。',
+      fromValue: cur.value,
+      toValue: next.value,
+    );
+  }
+
+  /// 撤销一步。
+  BstResult undo() {
+    if (_history.isEmpty && !locked) {
+      return const BstResult(BstOutcome.undone, '还没有可以撤销的操作。');
+    }
+    locked = false;
+    if (_history.isNotEmpty) {
+      final s = _history.removeLast();
+      pathValues
+        ..clear()
+        ..addAll(s.pathValues);
+    }
+    return const BstResult(BstOutcome.undone, '退回上一步，再想想。');
+  }
+}

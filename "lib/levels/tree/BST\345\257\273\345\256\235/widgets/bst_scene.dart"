@@ -1,0 +1,303 @@
+import 'package:flutter/material.dart';
+
+import '../logic/bst_flow.dart';
+import '../../../../logic/tree_model.dart';
+import '../../../../theme.dart';
+
+/// BST 寻宝画布：一棵二叉搜索树，走过的路径高亮，勇者站在当前节点，
+/// 目标值在右上角标出。页面经两个按钮让玩家选左/右，画布负责动画与呈现。
+class BstScene extends StatelessWidget {
+  const BstScene({
+    super.key,
+    required this.state,
+    this.phase = BstAnimPhase.idle,
+    this.progress = 1,
+    this.animFromValue = -1,
+    this.animToValue = -1,
+    this.wrongDir,
+    this.speechText = '',
+  });
+
+  final BstState state;
+  final BstAnimPhase phase;
+  final double progress;
+  final int animFromValue;
+  final int animToValue;
+  final BstDirection? wrongDir;
+
+  /// 站在当前节点旁的小台词（画在右侧说明框）。
+  final String speechText;
+
+  static const double canvasW = 840;
+  static const double canvasH = 430;
+
+  static const double treeX = 20;
+  static const double treeY = 60;
+  static const double colW = 46;
+  static const double rowH = 70;
+  static const double nodeR = 20;
+
+  // 右侧说明框
+  static const double sideX = 560;
+  static const double sideY = 64;
+  static const double sideW = 262;
+  static const double sideH = 220;
+
+  static Offset nodeCenter(TreePos pos) => Offset(
+        treeX + (pos.col + 0.5) * colW + 8,
+        treeY + pos.row * rowH + nodeR,
+      );
+
+  static Offset centerOf(int value, TNode root) {
+    final pos = layoutTree(root).firstWhere((p) => p.value == value);
+    return nodeCenter(pos);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: canvasW,
+      height: canvasH,
+      child: CustomPaint(
+        painter: _BstPainter(
+          state: state,
+          phase: phase,
+          progress: progress,
+          animFromValue: animFromValue,
+          animToValue: animToValue,
+          wrongDir: wrongDir,
+          speechText: speechText,
+        ),
+      ),
+    );
+  }
+}
+
+enum BstAnimPhase { idle, walking }
+
+class _BstPainter extends CustomPainter {
+  const _BstPainter({
+    required this.state,
+    required this.phase,
+    required this.progress,
+    required this.animFromValue,
+    required this.animToValue,
+    required this.wrongDir,
+    required this.speechText,
+  });
+
+  final BstState state;
+  final BstAnimPhase phase;
+  final double progress;
+  final int animFromValue;
+  final int animToValue;
+  final BstDirection? wrongDir;
+  final String speechText;
+
+  static const Color _lineCol = Color(0xFFB4AB99);
+  static const Color _textCol = Color(0xFF3B3A36);
+  static const Color _labelCol = Color(0xFF8C8172);
+  static const Color _pathCol = Color(0xFF7FA35A);
+  static const Color _heroCol = Color(0xFFE08A3C);
+  static const Color _targetCol = Color(0xFFC0392B);
+  static const Color _redCol = Color(0xFFC0392B);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    _drawTitle(canvas);
+    _drawEdges(canvas);
+    _drawNodes(canvas);
+    _drawHero(canvas);
+    _drawSideBox(canvas);
+  }
+
+  void _drawTitle(Canvas canvas) {
+    _drawText(canvas, '二叉搜索树：左边都比根小，右边都比根大',
+        const Offset(BstScene.treeX, 10),
+        fontSize: 13, color: _hiCol(), bold: true);
+    _drawText(canvas, '宝物是 ${state.question.target} 号节点，勇者从根出发去找它',
+        const Offset(BstScene.treeX, 30),
+        fontSize: 12, color: _targetCol);
+  }
+
+  Color _hiCol() => const Color(0xFF4A90D9);
+
+  void _drawEdges(Canvas canvas) {
+    final byValue = {for (final p in layoutTree(state.question.root)) p.value: p};
+    void edge(int parent, int child, bool onPath) {
+      final a = BstScene.nodeCenter(byValue[parent]!);
+      final b = BstScene.nodeCenter(byValue[child]!);
+      canvas.drawLine(
+        a,
+        b,
+        Paint()
+          ..color = onPath ? _pathCol : _lineCol
+          ..strokeWidth = onPath ? 3 : 1.6,
+      );
+    }
+
+    void walk(TNode n) {
+      if (n.left != null) {
+        edge(n.value, n.left!.value,
+            _onPath(n.value) && _onPath(n.left!.value));
+        walk(n.left!);
+      }
+      if (n.right != null) {
+        edge(n.value, n.right!.value,
+            _onPath(n.value) && _onPath(n.right!.value));
+        walk(n.right!);
+      }
+    }
+
+    walk(state.question.root);
+  }
+
+  bool _onPath(int value) => state.pathValues.contains(value);
+
+  void _drawNodes(Canvas canvas) {
+    for (final p in layoutTree(state.question.root)) {
+      final c = BstScene.nodeCenter(p);
+      final onPath = _onPath(p.value);
+      final isCur = p.value == state.currentValue && phase == BstAnimPhase.idle;
+      final isTarget = p.value == state.question.target;
+
+      Color fill = Colors.white;
+      Color border = _lineCol;
+      double width = 1.6;
+      if (onPath) {
+        fill = const Color(0xFFE6F3EF);
+        border = _pathCol;
+        width = 2.4;
+      }
+      if (isCur) {
+        border = _heroCol;
+        width = 3.5;
+      }
+      if (isTarget && state.solved) {
+        fill = const Color(0xFFFFE7B8);
+        border = _targetCol;
+        width = 3.5;
+      }
+
+      canvas.drawCircle(c, BstScene.nodeR, Paint()..color = fill);
+      canvas.drawCircle(
+        c,
+        BstScene.nodeR,
+        Paint()
+          ..color = border
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = width,
+      );
+      _drawText(canvas, '${p.value}', c,
+          fontSize: 15,
+          color: isTarget && state.solved
+              ? _targetCol
+              : (onPath ? _pathCol : _textCol),
+          bold: true,
+          center: true);
+      if (isTarget) {
+        _drawText(canvas, '宝', c + const Offset(0, -BstScene.nodeR - 12),
+            fontSize: 11, color: _targetCol, bold: true, center: true);
+      }
+    }
+  }
+
+  void _drawHero(Canvas canvas) {
+    int value;
+    Offset p;
+    if (phase == BstAnimPhase.walking && animFromValue >= 0 && animToValue >= 0) {
+      final from = BstScene.centerOf(animFromValue, state.question.root);
+      final to = BstScene.centerOf(animToValue, state.question.root);
+      final k = Curves.easeInOut.transform(progress.clamp(0.0, 1.0));
+      p = Offset(from.dx + (to.dx - from.dx) * k,
+          from.dy + (to.dy - from.dy) * k);
+      value = animToValue;
+    } else {
+      value = state.currentValue;
+      p = BstScene.centerOf(value, state.question.root);
+    }
+    final heroPos = p + const Offset(0, BstScene.nodeR + 15);
+    canvas.drawCircle(heroPos, 11, Paint()..color = _heroCol);
+    _drawText(canvas, '勇', heroPos,
+        fontSize: 11, color: Colors.white, bold: true, center: true);
+    _drawText(canvas, '勇者 $value', heroPos + const Offset(0, 20),
+        fontSize: 10, color: _heroCol, center: true);
+  }
+
+  void _drawSideBox(Canvas canvas) {
+    final rect = Rect.fromLTWH(BstScene.sideX, BstScene.sideY,
+        BstScene.sideW, BstScene.sideH);
+    final rr = RRect.fromRectAndRadius(rect, const Radius.circular(14));
+    canvas.drawRRect(rr, Paint()..color = const Color(0xFFFFF6DA));
+    canvas.drawRRect(
+      rr,
+      Paint()
+        ..color = const Color(0xFFD9A441)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+    _drawText(canvas, '勇者：',
+        Offset(rect.left + 16, rect.top + 14),
+        fontSize: 14, color: const Color(0xFF9A6B1F), bold: true);
+    _wrapText(canvas, speechText,
+        Offset(rect.left + 16, rect.top + 42),
+        rect.width - 32, 13, _textCol, 1.6);
+
+    if (state.solved) {
+      _drawText(canvas, '✓ 找到宝物！',
+          Offset(rect.left + 16, rect.bottom - 34),
+          fontSize: 15, color: _pathCol, bold: true);
+    }
+  }
+
+  void _wrapText(Canvas canvas, String text, Offset origin, double maxWidth,
+      double fontSize, Color color, double height) {
+    final lineH = fontSize * height;
+    final buffer = <String>[];
+    var line = '';
+    for (final ch in text.split('')) {
+      final test = line + ch;
+      final tp = TextPainter(
+        text: TextSpan(text: test,
+            style: TextStyle(fontFamily: kFontFamily, fontSize: fontSize)),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      if (tp.width > maxWidth && line.isNotEmpty) {
+        buffer.add(line);
+        line = ch;
+      } else {
+        line = test;
+      }
+    }
+    if (line.isNotEmpty) buffer.add(line);
+    for (var i = 0; i < buffer.length && i < 7; i++) {
+      _drawText(canvas, buffer[i], origin + Offset(0, i * lineH),
+          fontSize: fontSize, color: color);
+    }
+  }
+
+  void _drawText(Canvas canvas, String text, Offset pos,
+      {double fontSize = 13,
+      Color color = _textCol,
+      bool bold = false,
+      bool center = false}) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w500,
+          color: color,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final origin =
+        center ? Offset(pos.dx - tp.width / 2, pos.dy - tp.height / 2) : pos;
+    tp.paint(canvas, origin);
+  }
+
+  @override
+  bool shouldRepaint(covariant _BstPainter old) => true;
+}

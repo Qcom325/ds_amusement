@@ -1,0 +1,323 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../logic/cycle_flow.dart';
+import '../../../../theme.dart';
+
+/// 判环动画阶段：兔子跳第 1 格 → 兔子跳第 2 格 + 乌龟走 1 格。
+/// 每拍内部用 progress 逐帧插值，兔子/乌龟是"滑"过去的，不是瞬间跳格。
+enum CycleAnimPhase { idle, hareHop, bothHop }
+
+/// 龟兔判环的画面（只负责画，不负责规则判定）。
+///
+/// 镜头规则：
+///  1. 固定看到约 4 个完整节点；开局 1 号靠左，它前面（末号）在镜头外。
+///  2. 有环时用累计步数作轨道坐标：兔子走到末号下一步就是第二圈的 1 号，
+///     位置紧挨着；镜头在接近末号时平滑后移，把末号带进 1 号左边，
+///     并画出末号 → 1 号的箭头。全程连续，不突变。
+///  3. 无环时轨道到"结束牌"为止，末号指向结束牌。
+///  4. 指针只画在真正有节点、且落在镜头内的位置上；走出镜头就不画。
+class CycleScene extends StatelessWidget {
+  const CycleScene({
+    super.key,
+    required this.state,
+    this.phase = CycleAnimPhase.idle,
+    this.progress = 1,
+  });
+
+  final CycleState state;
+  final CycleAnimPhase phase;
+  final double progress;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      painter: CycleCameraPainter(
+        state,
+        phase: phase,
+        progress: progress,
+      ),
+    );
+  }
+}
+
+// ── 几何常量（虚拟坐标：镜头会平移，坐标值本身不必贴合屏幕） ──
+
+const double kNodeW = 40;
+const double kNodeH = 30;
+const double kTailGapX = 92; // 相邻节点的间距
+const double kBaseY = 240; // 节点所在的水平线
+
+/// 镜头窗口尺寸：4 个节点（4*92+40=408）再加一点余量，保证任一时刻
+/// 视野里都有 4 个完整节点；仍远短于链表全长，看不出有没有环。
+const double kWindowW = 430;
+const double kWindowH = 150;
+
+const Color kNodeFill = Color(0xFFE6F1FB);
+const Color kNodeBorder = Color(0xFF185FA5);
+const Color kNodeText = Color(0xFF0C447C);
+const Color kEndFill = Color(0xFFF4F1EA);
+const Color kEndBorder = Color(0xFFA32D2D);
+const Color kTortoiseColor = Color(0xFF0F6E56);
+const Color kHareColor = Color(0xFF993C1D);
+const Color kArrowColor = Color(0xFF185FA5);
+const Color kMeetFlashColor = Color(0xFFEF9F27);
+
+/// 轨道第 [slot] 格的圆心。有环时 slot 可以越过 nodeCount-1（第二圈），
+/// 于是末号右边紧挨着 1 号，兔子绕回时镜头继续向右走，不会瞬移。
+Offset slotCenter(double slot) => Offset(slot * kTailGapX, kBaseY);
+
+/// 轨道槽位 → 节点下标。无环时只在 0..n-1 内有效；有环时循环。
+int slotIndex(CyclePuzzle p, int slot) {
+  if (!p.hasCycle) return slot;
+  return ((slot % p.nodeCount) + p.nodeCount) % p.nodeCount;
+}
+
+class CycleCameraPainter extends CustomPainter {
+  CycleCameraPainter(
+    this.state, {
+    required this.phase,
+    required this.progress,
+  });
+
+  final CycleState state;
+  final CycleAnimPhase phase;
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = state.puzzle;
+    final n = p.nodeCount;
+
+    // 镜头窗口：居中、限宽限高（窄屏时退化为可用尺寸）。
+    final winW = math.min(kWindowW, size.width);
+    final winH = math.min(kWindowH, size.height);
+    final win = Rect.fromCenter(
+      center: Offset(size.width / 2, size.height / 2),
+      width: winW,
+      height: winH,
+    );
+    final windowRRect = RRect.fromRectAndRadius(win, const Radius.circular(12));
+    canvas.drawRRect(windowRRect, Paint()..color = Colors.white);
+
+    final t = Curves.easeInOutCubic.transform(progress.clamp(0.0, 1.0));
+
+    // ── 指针的"视觉槽位"：目标值是整数，动画期间从上一格滑到这一格 ──
+    final hareTarget = _hareSlot(p);
+    final hareVisual = phase == CycleAnimPhase.idle
+        ? hareTarget.toDouble()
+        : hareTarget - 1 + t;
+
+    final tortTarget = _tortSlot(p, hareTarget);
+    double tortVisual;
+    if (tortTarget < 0) {
+      tortVisual = -1;
+    } else if (phase == CycleAnimPhase.bothHop) {
+      tortVisual = tortTarget - 1 + t;
+    } else {
+      tortVisual = tortTarget.toDouble();
+    }
+
+    // ── 镜头偏移：开局 1 号靠左（其前方在镜头外）；兔子接近末号时
+    //    平滑把镜头往后挪，等它绕回 1 号时末号正好落在 1 号左边 ──
+    double bias = 1.5; // 常态：兔子在左二，看前方 3 个节点
+    if (p.hasCycle) {
+      final distToLast = n - 1 - hareVisual; // 距末号还有几格
+      final w = ((2.0 - distToLast) / 2.0).clamp(0.0, 1.0);
+      bias = 1.5 - 2.0 * w; // 从 +1.5 平滑过渡到 -0.5
+    }
+    final focusX = (hareVisual + bias) * kTailGapX;
+
+    final winLeft = focusX - winW / 2;
+    final winRight = focusX + winW / 2;
+    bool wholeVisible(double cx, double halfW) =>
+        cx - halfW >= winLeft + 2 && cx + halfW <= winRight - 2;
+
+    final focus = Offset(focusX, kBaseY);
+    canvas.save();
+    canvas.clipRRect(windowRRect.deflate(1));
+    canvas.translate(win.center.dx - focus.dx, win.center.dy - focus.dy);
+
+    final firstSlot = (winLeft / kTailGapX).floor() - 1;
+    final lastSlot = (winRight / kTailGapX).ceil() + 1;
+
+    // 1) 箭头（下层）。末号 → 1 号与末号节点用同一个可见条件：
+    //    末号节点完整出现在镜头里，它的箭头就一起画出来。
+    //    开局末号在镜头外（slot<0 被跳过），所以不会提前暴露环；
+    //    一旦末号进来，箭头稳定显示，不再出现"这帧没箭头、下帧又有"。
+    for (var slot = firstSlot; slot <= lastSlot; slot++) {
+      if (slot < 0) continue; // 1 号前面：未绕回时在镜头外，不画
+      final idx = slotIndex(p, slot);
+      if (idx < 0 || idx >= n) continue;
+
+      final fromC = slotCenter(slot.toDouble());
+      final toC = slotCenter(slot + 1.0);
+      final toEnd = !p.hasCycle && idx == n - 1;
+      if (wholeVisible(fromC.dx, kNodeW / 2) &&
+          wholeVisible(toC.dx, kNodeW / 2)) {
+        _drawArrow(canvas, fromC, toC,
+            endPad: toEnd ? 40 : kNodeW / 2 + 2);
+      }
+    }
+
+    // 2) 结束牌（只有无环的链表才有）。
+    if (!p.hasCycle && wholeVisible(slotCenter(n.toDouble()).dx, 36)) {
+      _drawBox(canvas, slotCenter(n.toDouble()), '结束牌',
+          width: 72,
+          height: kNodeH,
+          fill: kEndFill,
+          border: kEndBorder,
+          textColor: kEndBorder);
+    }
+
+    // 3) 节点（编号 = 槽位映射后的下标 + 1），只画完整可见的。
+    for (var slot = firstSlot; slot <= lastSlot; slot++) {
+      if (slot < 0) continue; // 开局 1 号前面藏起来
+      final idx = slotIndex(p, slot);
+      if (idx < 0 || idx >= n) continue;
+      final c = slotCenter(slot.toDouble());
+      if (wholeVisible(c.dx, kNodeW / 2)) {
+        _drawBox(canvas, c, '${idx + 1}',
+            width: kNodeW,
+            height: kNodeH,
+            fill: kNodeFill,
+            border: kNodeBorder,
+            textColor: kNodeText);
+      }
+    }
+
+    // 4) 乌龟、兔子：只画在镜头内、且对应节点确实被画出来的位置。
+    //    乌龟走出镜头就消失（底部计数仍显示它走到哪）。
+    final sameNode = state.tortPos == state.harePos && state.harePos >= 0;
+    if (tortVisual >= 0 &&
+        wholeVisible(tortVisual * kTailGapX, kNodeW / 2)) {
+      _drawPointer(canvas, slotCenter(tortVisual), '乌龟', kTortoiseColor,
+          labelRight: sameNode);
+    }
+    if (state.harePos >= 0 &&
+        wholeVisible(hareVisual * kTailGapX, kNodeW / 2)) {
+      // 逐帧动画本身就能看清兔子在移动，不再用①②③标记第几格。
+      _drawPointer(canvas, slotCenter(hareVisual), '兔子', kHareColor,
+          labelRight: sameNode);
+    }
+
+    // 5) 相遇金圈（最顶层）。
+    if (state.stop == CycleStop.metEach && state.harePos >= 0) {
+      final c = slotCenter(hareVisual);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(
+              center: c, width: kNodeW + 20, height: kNodeH + 20),
+          const Radius.circular(10),
+        ),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4
+          ..color = kMeetFlashColor,
+      );
+    }
+
+    canvas.restore();
+  }
+
+  /// 兔子在轨道上的槽位。有环 = 累计步数（末号后自然接第二圈的 1 号）；
+  /// 无环 = 当前下标，走到结束牌时落在 nodeCount 槽位。
+  int _hareSlot(CyclePuzzle p) {
+    if (p.hasCycle) return state.hareSteps;
+    return state.harePos < 0 ? p.nodeCount : state.harePos;
+  }
+
+  /// 乌龟在轨道上的槽位。有环时投影到离兔子最近的那一圈，
+  /// 投影结果若在镜头外，上面会直接不画它。
+  int _tortSlot(CyclePuzzle p, int hareSlot) {
+    if (state.tortPos < 0) return -1;
+    if (!p.hasCycle) return state.tortPos;
+    final base = state.tortSteps;
+    final k = ((hareSlot - base) / p.nodeCount).round();
+    return base + k * p.nodeCount;
+  }
+
+  // ── 画零件的小工具 ──
+
+  void _drawBox(Canvas canvas, Offset c, String label,
+      {required double width,
+      required double height,
+      required Color fill,
+      required Color border,
+      required Color textColor}) {
+    final rect = Rect.fromCenter(center: c, width: width, height: height);
+    final rrect =
+        RRect.fromRectAndRadius(rect, const Radius.circular(8));
+    canvas.drawRRect(rrect, Paint()..color = fill);
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = border,
+    );
+    _drawText(canvas, label, c, 14, textColor);
+  }
+
+  void _drawPointer(Canvas canvas, Offset c, String label, Color color,
+      {required bool labelRight}) {
+    final rect =
+        Rect.fromCenter(center: c, width: kNodeW, height: kNodeH)
+            .inflate(3);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(10)),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..color = color,
+    );
+    final dx = labelRight ? (label == '兔子' || label == '兔子①' ? 32.0 : -32.0) : 0.0;
+    _drawText(canvas, label, c + Offset(dx, -(kNodeH / 2 + 14)), 11, color);
+  }
+
+  void _drawArrow(Canvas canvas, Offset from, Offset to,
+      {required double endPad}) {
+    final delta = to - from;
+    final len = delta.distance;
+    if (len <= 2) return;
+    final u = delta / len;
+    final start = from + u * 24;
+    final end = to - u * endPad;
+    if ((end - start).distance <= 2) return;
+    final linePaint = Paint()
+      ..color = kArrowColor
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    canvas.drawLine(start, end, linePaint);
+    final back = end - u * 8;
+    final wing = Offset(-u.dy, u.dx) * 4;
+    canvas.drawPath(
+      Path()
+        ..moveTo(end.dx, end.dy)
+        ..lineTo(back.dx + wing.dx, back.dy + wing.dy)
+        ..lineTo(back.dx - wing.dx, back.dy - wing.dy)
+        ..close(),
+      Paint()..color = kArrowColor,
+    );
+  }
+
+  void _drawText(Canvas canvas, String text, Offset center, double fontSize,
+      Color color,
+      {FontWeight weight = FontWeight.w500}) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontFamily: kFontFamily,
+            fontSize: fontSize, color: color, fontWeight: weight),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, center - Offset(tp.width / 2, tp.height / 2));
+  }
+
+  // 状态每帧会被就地修改，且 phase/progress 每帧都在变，干脆每次都重画。
+  @override
+  bool shouldRepaint(covariant CycleCameraPainter oldDelegate) => true;
+}
